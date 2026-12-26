@@ -633,17 +633,25 @@ async def test_external_api_connection(provider: str, ds_cfg: Dict[str, Any]) ->
         return {"ok": False, "message": f"接続エラー: {exc}"}
 
 
-async def fetch_stock_bundle(symbol: str, force_refresh: bool = False) -> Dict[str, Any]:
+async def fetch_stock_bundle(
+    symbol: str,
+    force_refresh: bool = False,
+    settings: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """Fetch complete stock market, financial, history, and news/disclosure bundle."""
     sym = symbol.upper().strip()
+    eff_settings = settings if settings is not None else load_settings()
+    ds_cfg = eff_settings.get("data_sources", {})
+    has_custom_api = any(
+        bool((ds_cfg.get(k) or "").strip())
+        for k in ("jquants_refresh_token", "jquants_email", "edinet_api_key", "finnhub_api_key", "alpha_vantage_api_key")
+    )
+    cache_key = sym if not has_custom_api else f"{sym}::custom"
     now = time.time()
-    if not force_refresh and sym in _CACHE:
-        ts, cached = _CACHE[sym]
+    if not force_refresh and not has_custom_api and cache_key in _CACHE:
+        ts, cached = _CACHE[cache_key]
         if now - ts < _CACHE_TTL_SEC:
             return cached
-
-    settings = load_settings()
-    ds_cfg = settings.get("data_sources", {})
 
     # 1. Core yfinance fetch in worker thread
     core = await asyncio.to_thread(_fetch_yfinance_sync, sym)
@@ -744,5 +752,6 @@ async def fetch_stock_bundle(symbol: str, force_refresh: bool = False) -> Dict[s
         "data_sources_used": data_sources_used,
         "extra_meta": extra_meta,
     }
-    _CACHE[sym] = (now, bundle)
+    if not has_custom_api:
+        _CACHE[cache_key] = (now, bundle)
     return bundle

@@ -4,24 +4,33 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
-from .config import (
-    DEFAULT_SETTINGS,
-    RAKUTEN_MARKETS,
-    STYLE_PRESETS,
-    get_public_settings,
-    load_settings,
-    load_watchlist,
-    save_settings,
-    save_watchlist,
-)
+from .config import RAKUTEN_MARKETS, STYLE_PRESETS
 from .data_fetcher import fetch_stock_bundle, test_external_api_connection
+from .firebase_service import (
+    AuthUser,
+    add_allowed_user,
+    get_current_user_allow_unapproved,
+    is_auth_required,
+    list_allowed_users,
+    load_firebase_web_config,
+    load_user_settings,
+    load_user_watchlist,
+    mask_user_settings,
+    remove_allowed_user,
+    require_admin_user,
+    require_allowed_user,
+    reset_user_settings,
+    save_user_settings,
+    save_user_watchlist,
+)
 from .market_catalog import get_jpx_master_info, refresh_jpx_master, resolve_query_to_symbol, search_stocks
 from .models import (
     AnnualTrendPoint,
@@ -42,7 +51,7 @@ FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 app = FastAPI(
     title="株式通信簿 (Kabu Tsushinbo)",
     description="楽天証券取扱の日本・米国・アジア株を対象に、4軸通信簿・適正買値・過去3年周期性（買いの月予測）を算出するアプリ",
-    version="1.0.0",
+    version="1.2.0",
 )
 
 app.add_middleware(
@@ -53,15 +62,24 @@ app.add_middleware(
 )
 
 
-async def build_report_card(query_or_symbol: str, market: str = "ALL", force_refresh: bool = False) -> ReportCardResponse:
+class AllowedUserCreateRequest(BaseModel):
+    email: str
+    note: str = ""
+
+
+async def build_report_card(
+    query_or_symbol: str,
+    user_settings: Dict[str, Any],
+    market: str = "ALL",
+    force_refresh: bool = False,
+) -> ReportCardResponse:
     """Resolve query, fetch market bundle, and run scoring + valuation + seasonality engines."""
     symbol, _ = await resolve_query_to_symbol(query_or_symbol, market=market)
-    bundle = await fetch_stock_bundle(symbol, force_refresh=force_refresh)
-    settings = load_settings()
+    bundle = await fetch_stock_bundle(symbol, force_refresh=force_refresh, settings=user_settings)
 
-    score_res = compute_report_card(bundle, settings)
-    valuation = compute_buy_verdict(bundle, settings, score_res["overall_score"])
-    seasonality = compute_seasonality(bundle["monthly_series"], settings)
+    score_res = compute_report_card(bundle, user_settings)
+    valuation = compute_buy_verdict(bundle, user_settings, score_res["overall_score"])
+    seasonality = compute_seasonality(bundle["monthly_series"], user_settings)
 
     info = bundle["info"]
     cur_price = bundle["current_price"]
@@ -114,13 +132,42 @@ async def build_report_card(query_or_symbol: str, market: str = "ALL", force_ref
     )
 
 
+# ---------------- Public Endpoints (Health & Public Firebase Web Config) ----------------
+
+
 @app.get("/api/health")
 async def health() -> Dict[str, Any]:
-    return {"status": "ok", "app": "kabu-tsushinbo"}
+    return {"status": "ok", "app": "kabu-tsushinbo", "auth_required": is_auth_required()}
+
+
+@app.get("/api/firebase-config")
+async def api_firebase_config() -> Dict[str, Any]:
+    cfg = load_firebase_web_config()
+    return {
+        "auth_required": is_auth_required(),
+        "firebase_config": cfg if is_auth_required() else None,
+    }
+
+
+@app.get("/api/me")
+async def api_me(user: AuthUser = Depends(get_current_user_allow_unapproved)) -> Dict[str, Any]:
+    return {
+        "authenticated": True,
+        "authorized": user.is_allowed,
+        "uid": user.uid,
+        "email": user.email,
+        "name": user.name,
+        "picture": user.picture,
+        "is_admin": user.is_admin,
+        "auth_required": is_auth_required(),
+    }
+
+
+# ---------------- Authenticated & Allowlisted Stock Endpoints ----------------
 
 
 @app.get("/api/markets")
-async def get_markets() -> Dict[str, Any]:
+async def get_markets(user: AuthUser = Depends(require_allowed_user)) -> Dict[str, Any]:
     return {
         "markets": list(RAKUTEN_MARKETS.values()),
         "presets": list(STYLE_PRESETS.values()),
@@ -129,7 +176,7 @@ async def get_markets() -> Dict[str, Any]:
 
 
 @app.post("/api/jpx/refresh")
-async def api_refresh_jpx() -> Dict[str, Any]:
+async def api_refresh_jpx(user: AuthUser = Depends(require_admin_user)) -> Dict[str, Any]:
     try:
         return await refresh_jpx_master()
     except Exception as exc:
@@ -141,6 +188,7 @@ async def api_search(
     q: str = Query("", description="会社名・読み・銘柄コード"),
     market: str = Query("ALL", description="ALL | JP | US | HK | ASEAN | SG | TH | MY | ID"),
     limit: int = Query(12, ge=1, le=30),
+    user: AuthUser = Depends(require_allowed_user),
 ) -> List[SearchResult]:
     return await search_stocks(q, market=market, limit=limit)
 
@@ -150,9 +198,11 @@ async def api_report(
     query: str,
     market: str = Query("ALL"),
     refresh: bool = Query(False),
+    user: AuthUser = Depends(require_allowed_user),
 ) -> ReportCardResponse:
     try:
-        return await build_report_card(query, market=market, force_refresh=refresh)
+        user_settings = load_user_settings(user)
+        return await build_report_card(query, user_settings=user_settings, market=market, force_refresh=refresh)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
@@ -160,13 +210,17 @@ async def api_report(
 
 
 @app.post("/api/scan")
-async def api_batch_scan(req: BatchScanRequest) -> Dict[str, Any]:
-    """Batch scan watchlist or selected stocks for report card grades, buy verdicts, and 3-year seasonality."""
-    symbols = req.symbols[:15] if req.symbols else [w["symbol"] for w in load_watchlist()[:12]]
+async def api_batch_scan(
+    req: BatchScanRequest,
+    user: AuthUser = Depends(require_allowed_user),
+) -> Dict[str, Any]:
+    """Batch scan user's watchlist or selected stocks for report card grades, buy verdicts, and 3-year seasonality."""
+    user_settings = load_user_settings(user)
+    symbols = req.symbols[:15] if req.symbols else [w["symbol"] for w in load_user_watchlist(user)[:12]]
 
     async def _one(sym: str) -> Dict[str, Any]:
         try:
-            rc = await build_report_card(sym)
+            rc = await build_report_card(sym, user_settings=user_settings)
             return {
                 "ok": True,
                 "symbol": rc.symbol,
@@ -201,16 +255,23 @@ async def api_batch_scan(req: BatchScanRequest) -> Dict[str, Any]:
     return {"items": ok_items, "errors": [r for r in results if not r.get("ok")]}
 
 
+# ---------------- Per-User Settings & Watchlist Endpoints ----------------
+
+
 @app.get("/api/settings")
-async def api_get_settings() -> Dict[str, Any]:
+async def api_get_settings(user: AuthUser = Depends(require_allowed_user)) -> Dict[str, Any]:
+    raw = load_user_settings(user)
     return {
-        "settings": get_public_settings(),
+        "settings": mask_user_settings(raw),
         "presets": list(STYLE_PRESETS.values()),
     }
 
 
 @app.put("/api/settings")
-async def api_update_settings(req: SettingsUpdateRequest) -> Dict[str, Any]:
+async def api_update_settings(
+    req: SettingsUpdateRequest,
+    user: AuthUser = Depends(require_allowed_user),
+) -> Dict[str, Any]:
     payload: Dict[str, Any] = {}
     if req.preset is not None:
         payload["preset"] = req.preset
@@ -237,7 +298,6 @@ async def api_update_settings(req: SettingsUpdateRequest) -> Dict[str, Any]:
     if req.ui is not None:
         payload["ui"] = req.ui
     if req.data_sources is not None:
-        # Preserve existing secrets if frontend sends masked placeholder (contains '*')
         clean_ds: Dict[str, Any] = {}
         for k, v in req.data_sources.items():
             if isinstance(v, str) and "*" in v and k in (
@@ -251,50 +311,80 @@ async def api_update_settings(req: SettingsUpdateRequest) -> Dict[str, Any]:
             clean_ds[k] = v
         payload["data_sources"] = clean_ds
 
-    save_settings(payload)
-    return {"ok": True, "settings": get_public_settings()}
+    saved = save_user_settings(user, payload)
+    return {"ok": True, "settings": mask_user_settings(saved)}
 
 
 @app.post("/api/settings/reset")
-async def api_reset_settings() -> Dict[str, Any]:
-    # Keep existing API keys when resetting scoring/valuation parameters
-    current = load_settings()
-    reset_data = dict(DEFAULT_SETTINGS)
-    reset_data["data_sources"] = current.get("data_sources", DEFAULT_SETTINGS["data_sources"])
-    save_settings(reset_data)
-    return {"ok": True, "settings": get_public_settings()}
+async def api_reset_settings(user: AuthUser = Depends(require_allowed_user)) -> Dict[str, Any]:
+    saved = reset_user_settings(user)
+    return {"ok": True, "settings": mask_user_settings(saved)}
 
 
 @app.post("/api/settings/test-api/{provider}")
-async def api_test_provider(provider: str) -> Dict[str, Any]:
-    settings = load_settings()
+async def api_test_provider(
+    provider: str,
+    user: AuthUser = Depends(require_allowed_user),
+) -> Dict[str, Any]:
+    settings = load_user_settings(user)
     return await test_external_api_connection(provider, settings.get("data_sources", {}))
 
 
 @app.get("/api/watchlist", response_model=List[WatchlistItem])
-async def api_get_watchlist() -> List[WatchlistItem]:
-    return [WatchlistItem(**item) for item in load_watchlist()]
+async def api_get_watchlist(user: AuthUser = Depends(require_allowed_user)) -> List[WatchlistItem]:
+    return [WatchlistItem(**item) for item in load_user_watchlist(user)]
 
 
 @app.post("/api/watchlist", response_model=List[WatchlistItem])
-async def api_add_watchlist(item: WatchlistItem) -> List[WatchlistItem]:
-    items = load_watchlist()
+async def api_add_watchlist(
+    item: WatchlistItem,
+    user: AuthUser = Depends(require_allowed_user),
+) -> List[WatchlistItem]:
+    items = load_user_watchlist(user)
     sym = item.symbol.upper()
     if not any(x["symbol"].upper() == sym for x in items):
         items.insert(0, {"symbol": sym, "name": item.name, "market": item.market})
-        save_watchlist(items)
+        save_user_watchlist(user, items)
     return [WatchlistItem(**x) for x in items]
 
 
 @app.delete("/api/watchlist/{symbol}", response_model=List[WatchlistItem])
-async def api_delete_watchlist(symbol: str) -> List[WatchlistItem]:
+async def api_delete_watchlist(
+    symbol: str,
+    user: AuthUser = Depends(require_allowed_user),
+) -> List[WatchlistItem]:
     sym = symbol.upper()
-    items = [x for x in load_watchlist() if x["symbol"].upper() != sym]
-    save_watchlist(items)
+    items = [x for x in load_user_watchlist(user) if x["symbol"].upper() != sym]
+    save_user_watchlist(user, items)
     return [WatchlistItem(**x) for x in items]
 
 
-# Serve frontend assets
+# ---------------- Admin-Only Allowlist Management Endpoints ----------------
+
+
+@app.get("/api/admin/allowed-users")
+async def api_admin_list_users(admin: AuthUser = Depends(require_admin_user)) -> Dict[str, Any]:
+    return {"users": list_allowed_users()}
+
+
+@app.post("/api/admin/allowed-users")
+async def api_admin_add_user(
+    req: AllowedUserCreateRequest,
+    admin: AuthUser = Depends(require_admin_user),
+) -> Dict[str, Any]:
+    return {"ok": True, "users": add_allowed_user(req.email, req.note, admin)}
+
+
+@app.delete("/api/admin/allowed-users/{email:path}")
+async def api_admin_remove_user(
+    email: str,
+    admin: AuthUser = Depends(require_admin_user),
+) -> Dict[str, Any]:
+    return {"ok": True, "users": remove_allowed_user(email)}
+
+
+# ---------------- Static Frontend Serving ----------------
+
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 

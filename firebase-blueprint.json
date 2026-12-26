@@ -1,0 +1,77 @@
+{
+  "entities": {
+    "AllowedUser": {
+      "title": "Allowed User",
+      "description": "Email allowlist entry managed by the administrator to authorize access to Kabu Tsushinbo.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Lowercase email address authorized to sign in and use the app.",
+          "maxLength": 320,
+          "pattern": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Access role: admin or member.",
+          "maxLength": 20
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional short label or memo for the invited user.",
+          "maxLength": 120
+        },
+        "addedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator who created this entry.",
+          "maxLength": 128
+        },
+        "addedByEmail": {
+          "type": "string",
+          "description": "Email address of the administrator who created this entry.",
+          "maxLength": 320
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Creation timestamp (Firestore Timestamp)."
+        }
+      },
+      "required": ["email", "role", "note", "addedByUid", "addedByEmail", "createdAt"]
+    },
+    "UserConfig": {
+      "title": "User Configuration",
+      "description": "Per-user private stock scoring settings, optional external API keys, and watchlist.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "maxLength": 128
+        },
+        "settings": {
+          "type": "object",
+          "description": "User scoring weights, valuation rules, seasonality rules, data sources, and UI preferences."
+        },
+        "watchlist": {
+          "type": "array",
+          "description": "User saved watchlist items (up to 100 entries)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Last update timestamp (Firestore Timestamp)."
+        }
+      },
+      "required": ["ownerId", "settings", "watchlist", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/allowed_users/{emailKey}": {
+      "schema": "AllowedUser",
+      "description": "Admin-managed email allowlist controlling who can access the application."
+    },
+    "/user_configs/{userId}": {
+      "schema": "UserConfig",
+      "description": "Private per-user configuration and watchlist, readable and writable only by the owner when authorized."
+    }
+  }
+}

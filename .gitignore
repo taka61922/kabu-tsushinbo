@@ -1,9 +1,11 @@
 .venv/
+vendor/
 __pycache__/
 *.pyc
 *.pyo
 .DS_Store
 data/settings.json
+data/watchlist.json
 data/cache/
 *.log
 .env

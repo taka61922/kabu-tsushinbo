@@ -13,6 +13,12 @@
     searchResults: [],
     searchFocusIdx: -1,
     searchDebounce: null,
+    authRequired: false,
+    firebaseAuth: null,
+    firebaseSdk: null,
+    firebaseUser: null,
+    userProfile: null,
+    allowedUsers: [],
   };
 
   const $ = (id) => document.getElementById(id);
@@ -77,12 +83,20 @@
   /* ---------------- API Client ---------------- */
 
   async function apiJson(url, options = {}) {
+    const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+    if (state.authRequired && state.firebaseUser) {
+      const token = await state.firebaseUser.getIdToken();
+      headers["Authorization"] = `Bearer ${token}`;
+    }
     const res = await fetch(url, {
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
       ...options,
+      headers,
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if (res.status === 401 && state.authRequired) {
+        showAuthPanel("login");
+      }
       throw new Error(data.detail || `APIエラー (${res.status})`);
     }
     return data;
@@ -1534,12 +1548,263 @@
         await loadSettings();
       });
     });
+    // Admin User Management Modal
+    $("open-admin-btn")?.addEventListener("click", async () => {
+      $("admin-modal").classList.remove("hidden");
+      await loadAdminUsers();
+    });
+    const closeAdminModal = () => $("admin-modal")?.classList.add("hidden");
+    $("close-admin-btn")?.addEventListener("click", closeAdminModal);
+    $("close-admin-footer-btn")?.addEventListener("click", closeAdminModal);
+    $("admin-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("admin-modal")) closeAdminModal();
+    });
+
+    $("admin-add-user-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const email = $("admin-new-email").value.trim();
+      const note = $("admin-new-note").value.trim();
+      if (!email) return;
+      $("admin-add-submit-btn").disabled = true;
+      try {
+        const res = await apiJson("/api/admin/allowed-users", {
+          method: "POST",
+          body: JSON.stringify({ email, note }),
+        });
+        state.allowedUsers = res.users || [];
+        renderAdminUsers();
+        $("admin-new-email").value = "";
+        $("admin-new-note").value = "";
+        showStatus(`${email} を利用許可リストに追加しました。`);
+      } catch (err) {
+        showStatus(err.message, "error");
+      } finally {
+        $("admin-add-submit-btn").disabled = false;
+      }
+    });
+
+    // Auth Gate buttons
+    $("google-signin-btn")?.addEventListener("click", handleGoogleSignIn);
+    $("signout-btn")?.addEventListener("click", handleSignOut);
+    $("auth-denied-signout-btn")?.addEventListener("click", handleSignOut);
+    $("auth-retry-check-btn")?.addEventListener("click", async () => {
+      if (state.firebaseUser) {
+        await verifyAuthorizedSession(state.firebaseUser);
+      }
+    });
+  }
+
+  /* ---------------- Firebase Auth & Admin Allowlist ---------------- */
+
+  function showAuthPanel(panelName) {
+    const gate = $("auth-gate");
+    const shell = $("app-shell");
+    if (!gate || !shell) return;
+    if (panelName === "authorized") {
+      gate.classList.add("hidden");
+      shell.classList.remove("hidden");
+      return;
+    }
+    shell.classList.add("hidden");
+    gate.classList.remove("hidden");
+    ["loading", "login", "denied"].forEach((p) => {
+      $(`auth-state-${p}`)?.classList.toggle("hidden", p !== panelName);
+    });
+  }
+
+  function showAuthError(msg, showFallback = false) {
+    const box = $("auth-error-box");
+    if (box) {
+      box.textContent = msg;
+      box.classList.remove("hidden");
+    }
+    if (showFallback) {
+      showBrowserSignInFallback();
+    }
+  }
+
+  function showBrowserSignInFallback() {
+    const fb = $("auth-browser-fallback");
+    const link = $("auth-open-browser-link");
+    if (!fb || !link) return;
+    const standaloneUrl = new URL(window.location.href);
+    if (standaloneUrl.hostname === "127.0.0.1") {
+      standaloneUrl.hostname = "localhost";
+    }
+    link.href = standaloneUrl.toString();
+    fb.classList.remove("hidden");
+  }
+
+  async function handleGoogleSignIn() {
+    if (!state.firebaseAuth || !state.firebaseSdk) return;
+    // Normalize 127.0.0.1 -> localhost before signInWithPopup
+    const standaloneUrl = new URL(window.location.href);
+    if (standaloneUrl.hostname === "127.0.0.1") {
+      standaloneUrl.hostname = "localhost";
+      window.location.replace(standaloneUrl.toString());
+      return;
+    }
+    $("auth-error-box")?.classList.add("hidden");
+    const btn = $("google-signin-btn");
+    btn.disabled = true;
+    try {
+      const provider = new state.firebaseSdk.GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: "select_account" });
+      await state.firebaseSdk.signInWithPopup(state.firebaseAuth, provider);
+    } catch (err) {
+      const code = err?.code || "";
+      if (
+        code === "auth/popup-blocked" ||
+        code === "auth/popup-closed-by-user" ||
+        code === "auth/cancelled-popup-request" ||
+        code === "auth/unauthorized-domain"
+      ) {
+        showAuthError(`ログインウィンドウが開けませんでした (${code})。下のボタンから別タブで開いてお試しください。`, true);
+      } else {
+        showAuthError(`ログインに失敗しました: ${err?.message || code}`);
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleSignOut() {
+    if (state.firebaseAuth && state.firebaseSdk) {
+      await state.firebaseSdk.signOut(state.firebaseAuth);
+    }
+    state.firebaseUser = null;
+    state.userProfile = null;
+    state.currentReport = null;
+    state.compareList = [];
+    $("compare-count-badge").textContent = "0";
+    $("report-content").classList.add("hidden");
+    $("report-empty").classList.remove("hidden");
+    if (state.authRequired) {
+      showAuthPanel("login");
+    }
+  }
+
+  async function verifyAuthorizedSession(fbUser) {
+    state.firebaseUser = fbUser;
+    showAuthPanel("loading");
+    try {
+      const me = await apiJson("/api/me");
+      state.userProfile = me;
+      if (!me.authorized) {
+        $("denied-email-display").textContent = me.email || fbUser.email || "";
+        showAuthPanel("denied");
+        return;
+      }
+      // Authorized!
+      $("user-account-chip")?.classList.remove("hidden");
+      $("user-email-label").textContent = me.email;
+      $("open-admin-btn")?.classList.toggle("hidden", !me.is_admin);
+      showAuthPanel("authorized");
+      await Promise.all([loadSettings(), loadWatchlist()]);
+    } catch (err) {
+      showAuthPanel("login");
+      showAuthError(err.message || "認証確認に失敗しました。再度ログインしてください。");
+    }
+  }
+
+  async function loadAdminUsers() {
+    const listEl = $("admin-users-list");
+    listEl.innerHTML = `<p style="color:var(--ink-muted);font-size:0.84rem;">許可ユーザー一覧を読み込み中...</p>`;
+    try {
+      const res = await apiJson("/api/admin/allowed-users");
+      state.allowedUsers = res.users || [];
+      renderAdminUsers();
+    } catch (err) {
+      listEl.innerHTML = `<p style="color:var(--accent-vermilion);font-size:0.84rem;">${escHtml(err.message)}</p>`;
+    }
+  }
+
+  function renderAdminUsers() {
+    const listEl = $("admin-users-list");
+    if (!state.allowedUsers.length) {
+      listEl.innerHTML = `<p style="color:var(--ink-muted);font-size:0.84rem;">登録ユーザーはいません。</p>`;
+      return;
+    }
+    listEl.innerHTML = state.allowedUsers
+      .map(
+        (u) => `
+        <div class="admin-user-row">
+          <div>
+            <div class="mono" style="font-weight:700;font-size:0.86rem;">${escHtml(u.email)}</div>
+            <div style="font-size:0.76rem;color:var(--ink-muted);margin-top:2px;">
+              <span class="cat-pill">${u.role === "admin" ? "管理者" : "許可ユーザー"}</span>
+              ${u.note ? ` · ${escHtml(u.note)}` : ""}
+              ${u.created_at ? ` · 登録 ${escHtml(u.created_at)}` : ""}
+            </div>
+          </div>
+          ${
+            u.locked
+              ? `<span style="font-size:0.75rem;color:var(--ink-muted);">変更不可</span>`
+              : `<button class="btn-mini" style="color:var(--accent-vermilion);" data-del-user="${escHtml(u.email)}" type="button">削除</button>`
+          }
+        </div>
+      `
+      )
+      .join("");
+
+    listEl.querySelectorAll("[data-del-user]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const em = btn.dataset.delUser;
+        if (!confirm(`${em} の利用許可を取り消しますか？`)) return;
+        try {
+          const res = await apiJson(`/api/admin/allowed-users/${encodeURIComponent(em)}`, { method: "DELETE" });
+          state.allowedUsers = res.users || [];
+          renderAdminUsers();
+          showStatus(`${em} を許可リストから削除しました。`);
+        } catch (err) {
+          showStatus(err.message, "error");
+        }
+      });
+    });
   }
 
   async function init() {
     applyTheme(localStorage.getItem("kabu_theme") || "editorial");
     bindEvents();
-    await Promise.all([loadSettings(), loadWatchlist()]);
+
+    // Check whether Firebase Auth is enabled on this deployment
+    try {
+      const cfgResp = await fetch("/api/firebase-config").then((r) => r.json());
+      state.authRequired = Boolean(cfgResp.auth_required && cfgResp.firebase_config);
+
+      if (!state.authRequired) {
+        showAuthPanel("authorized");
+        await Promise.all([loadSettings(), loadWatchlist()]);
+        return;
+      }
+
+      // Auth required -> show auth gate and initialize Firebase Web SDK v11
+      showAuthPanel("loading");
+      if (window.self !== window.top) {
+        showBrowserSignInFallback();
+      }
+      const [fbAppMod, fbAuthMod] = await Promise.all([
+        import("https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js"),
+        import("https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js"),
+      ]);
+      const fbApp = fbAppMod.initializeApp(cfgResp.firebase_config);
+      const fbAuth = fbAuthMod.getAuth(fbApp);
+      state.firebaseAuth = fbAuth;
+      state.firebaseSdk = fbAuthMod;
+
+      fbAuthMod.onAuthStateChanged(fbAuth, async (user) => {
+        if (!user) {
+          state.firebaseUser = null;
+          state.userProfile = null;
+          showAuthPanel("login");
+          return;
+        }
+        await verifyAuthorizedSession(user);
+      });
+    } catch (err) {
+      showAuthPanel("login");
+      showAuthError(`認証初期化エラー: ${err.message}`);
+    }
   }
 
   document.addEventListener("DOMContentLoaded", init);

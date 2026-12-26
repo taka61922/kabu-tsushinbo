@@ -41,23 +41,26 @@
 | 🇭🇰 中国・香港株式 | HKEX `.HK` / A株 `.SS`, `.SZ`（例：`0700.HK` テンセント, `9988.HK` アリババ, `1211.HK` BYD） |
 | 🌏 アセアン株式 | シンガポール `.SI`（`D05.SI`）、タイ `.BK`（`PTT.BK`）、マレーシア `.KL`（`1155.KL`）、インドネシア `.JK`（`BBCA.JK`） |
 
-## 起動方法
+## 起動・デプロイ方法
+
+### ローカル開発（認証なしで素早くテストする場合）
 
 ```bash
 chmod +x run.sh
-./run.sh
-```
-
-または手動で起動する場合：
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn backend.main:app --host 0.0.0.0 --port 8080
+LOCAL_DEV_NO_AUTH=1 ./run.sh
 ```
 
 起動後、ブラウザで `http://localhost:8080` を開いてご利用ください。
+
+### Google Cloud Run への再デプロイ（改良後の反映）
+Firebase Authentication（Googleログイン）＋ Firestore（許可メールアドレス管理・ユーザー別設定＆ウォッチリスト永続化）を有効化した本番構成で、以下の1コマンドで再デプロイできます：
+
+```bash
+./deploy-gcp.sh
+```
+
+- **管理者機能**：管理者アカウントでログインするとヘッダーに「👤 ユーザー管理」が表示され、任意ユーザーのGoogleメールアドレスをいつでも追加・削除できます。
+- **データ分離**：未許可アカウントは全APIで `403 Forbidden` 遮断され、許可ユーザーのウォッチリスト・詳細設定・外部APIキーは Firestore（`kabu-tsushinbo-db`）にアカウント単位で分離保存されます。
 
 ## 免責事項
 本アプリが算出する通信簿スコア・適正株価・周期性予測は公開データに基づく自動分析であり、特定の有価証券の売買を推奨する投資助言ではありません。最終的な投資判断はご自身の責任で行ってください。

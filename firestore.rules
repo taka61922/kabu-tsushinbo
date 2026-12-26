@@ -1,0 +1,104 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection allowed_users (ID: canonical lowercased email address) ->
+//     fields: email: string (required, immutable, lowercase valid email == emailKey, size <= 320),
+//             role: string (required, 'admin' | 'member', size <= 20),
+//             note: string (required, size <= 120),
+//             addedByUid: string (required, immutable, size <= 128),
+//             addedByEmail: string (required, immutable, lowercase valid email, size <= 320),
+//             createdAt: timestamp (required, immutable, == request.time on create)
+// - Collection user_configs (ID: userId == Firebase Auth UID) ->
+//     fields: ownerId: string (required, immutable, == userId, size <= 128),
+//             settings: map (required; contains user scoring weights and optional external API keys),
+//             watchlist: list (required, size <= 100),
+//             updatedAt: timestamp (required)
+//
+// Access Matrix:
+// - Collection allowed_users ->
+//     get, list: admin only (zero PII exposure to non-admin users; backend Admin SDK checks allowlist via /api/me);
+//     create: admin only (addedByUid == request.auth.uid, addedByEmail == admin email, email == emailKey == email.lower(), createdAt == request.time);
+//     update: admin only (mutable fields: role, note; email, addedByUid, addedByEmail, createdAt immutable);
+//     delete: admin only.
+// - Collection user_configs ->
+//     get, list, create, update, delete: server only (Cloud Run FastAPI backend using Admin SDK with Pydantic schema validation & API key masking; direct browser SDK access is denied to prevent raw API key exposure and unvalidated nested payloads).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isAuthenticated()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.get('email_verified', false) == true;
+    }
+
+    function isAdmin() {
+      return hasVerifiedEmail()
+        && request.auth.token.email.lower() == 'taka61922@gmail.com';
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 320
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$");
+    }
+
+    function isValidAllowedUser(data, emailKey) {
+      return hasRequiredFields(data, ['email', 'role', 'note', 'addedByUid', 'addedByEmail', 'createdAt'])
+        && hasOnlyAllowedFields(data, ['email', 'role', 'note', 'addedByUid', 'addedByEmail', 'createdAt'])
+        && isValidEmail(data.email)
+        && data.email == emailKey
+        && data.email == data.email.lower()
+        && data.role is string
+        && (data.role == 'member' || data.role == 'admin')
+        && data.note is string
+        && data.note.size() <= 120
+        && data.addedByUid is string
+        && data.addedByUid.size() >= 1
+        && data.addedByUid.size() <= 128
+        && isValidEmail(data.addedByEmail)
+        && data.addedByEmail == data.addedByEmail.lower()
+        && data.createdAt is timestamp;
+    }
+
+    match /allowed_users/{emailKey} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidAllowedUser(request.resource.data, emailKey)
+        && request.resource.data.addedByUid == request.auth.uid
+        && request.resource.data.addedByEmail == request.auth.token.email.lower()
+        && request.resource.data.createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidAllowedUser(request.resource.data, emailKey)
+        && areImmutableFieldsUnchanged(['email', 'addedByUid', 'addedByEmail', 'createdAt']);
+      allow delete: if isAdmin();
+    }
+
+    // Managed exclusively by the Cloud Run FastAPI backend (Firebase Admin SDK)
+    // to enforce Pydantic validation and keep stored external API keys masked.
+    match /user_configs/{userId} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -50,8 +50,8 @@ FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 app = FastAPI(
     title="株式通信簿 (Kabu Tsushinbo)",
-    description="楽天証券取扱の日本・米国・アジア株を対象に、4軸通信簿・適正買値・過去3年周期性（買いの月予測）を算出するアプリ",
-    version="1.2.0",
+    description="日本・米国・アジア・欧州など世界の上場株式を対象に、4軸通信簿・適正買値・過去3年周期性（買いの月予測）を算出するアプリ",
+    version="1.3.0",
 )
 
 app.add_middleware(

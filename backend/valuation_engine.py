@@ -20,10 +20,25 @@ _APPROX_PER_USD: Dict[str, float] = {
     "THB": 34.5,
     "MYR": 4.45,
     "IDR": 15800.0,
+    "VND": 25400.0,
+    "PHP": 58.0,
     "EUR": 0.92,
     "GBP": 0.79,
+    "GBp": 79.0,
+    "GBX": 79.0,
+    "CHF": 0.89,
+    "SEK": 10.8,
+    "DKK": 6.9,
+    "NOK": 11.1,
+    "AUD": 1.55,
+    "NZD": 1.72,
+    "CAD": 1.40,
+    "INR": 84.5,
     "TWD": 32.2,
     "KRW": 1380.0,
+    "BRL": 6.0,
+    "MXN": 20.0,
+    "ZAR": 18.2,
 }
 
 
@@ -40,10 +55,10 @@ def _safe_float(val: Any) -> Optional[float]:
 
 
 def _fx_multiplier(from_curr: Optional[str], to_curr: Optional[str]) -> float:
-    if not from_curr or not to_curr or from_curr.upper() == to_curr.upper():
+    if not from_curr or not to_curr or from_curr == to_curr:
         return 1.0
-    f_rate = _APPROX_PER_USD.get(from_curr.upper())
-    t_rate = _APPROX_PER_USD.get(to_curr.upper())
+    f_rate = _APPROX_PER_USD.get(from_curr) or _APPROX_PER_USD.get(from_curr.upper())
+    t_rate = _APPROX_PER_USD.get(to_curr) or _APPROX_PER_USD.get(to_curr.upper())
     if f_rate and t_rate:
         return t_rate / f_rate
     return 1.0
@@ -103,6 +118,19 @@ def compute_buy_verdict(
     roe = _safe_float(info.get("returnOnEquity"))
     rev_growth = _safe_float(info.get("revenueGrowth")) or 0.0
     earnings_growth = _safe_float(info.get("earningsGrowth"))
+
+    # London Stock Exchange (.L) quotes prices in GBp (pence = 1/100 GBP) while EPS/BPS are often in GBP/USD
+    if currency in ("GBp", "GBX") and current_price > 0:
+        ref_pe = _safe_float(info.get("forwardPE")) or _safe_float(info.get("trailingPE"))
+        if eps and ref_pe and ref_pe > 0:
+            implied_eps = current_price / ref_pe
+            if implied_eps / eps > 30.0:
+                eps = implied_eps
+        ref_pb = _safe_float(info.get("priceToBook"))
+        if bps and ref_pb and ref_pb > 0:
+            implied_bps = current_price / ref_pb
+            if implied_bps / bps > 30.0:
+                bps = implied_bps
 
     models: List[ValuationModelBreakdown] = []
 

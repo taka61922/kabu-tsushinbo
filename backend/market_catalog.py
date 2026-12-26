@@ -179,6 +179,38 @@ BUILT_IN_CATALOG: List[tuple[str, str, str, str, str, str]] = [
     ("TLKM.JK", "テルコム・インドネシア (Telkom)", "Telkom Indonesia", "ID", "Communication", "てるこむ telkom tlkm"),
     ("ASII.JK", "アストラ・インターナショナル", "Astra International", "ID", "Industrials", "あすとら astra asii"),
     ("ICBP.JK", "インドフードCBP (Indofood)", "Indofood CBP Sukses", "ID", "Consumer Defensive", "いんどふーど indofood icbp"),
+
+    # 台湾株 (TWSE .TW)
+    ("2330.TW", "TSMC (台湾積体電路製造)", "Taiwan Semiconductor Mfg", "TW", "Semiconductors", "tsmc たいわんせみこんだくたー 2330"),
+    ("2317.TW", "鴻海精密工業 (フォックスコン)", "Hon Hai Precision (Foxconn)", "TW", "Technology", "ほんはい ふぉっくすこん foxconn 2317"),
+    ("2454.TW", "メディアテック (MediaTek)", "MediaTek Inc.", "TW", "Semiconductors", "めでぃあてっく mediatek 2454"),
+
+    # 韓国株 (KRX .KS)
+    ("005930.KS", "サムスン電子 (Samsung Electronics)", "Samsung Electronics", "KR", "Technology", "さむすん samsung 005930"),
+    ("000660.KS", "SKハイニックス (SK Hynix)", "SK Hynix Inc.", "KR", "Semiconductors", "はいにっくす sk hynix 000660"),
+    ("005380.KS", "現代自動車 (Hyundai Motor)", "Hyundai Motor Co.", "KR", "Automotive", "ひゅんだい hyundai 005380"),
+
+    # インド株 (NSE .NS)
+    ("RELIANCE.NS", "リライアンス・インダストリーズ", "Reliance Industries", "IN", "Energy", "りらいあんす reliance"),
+    ("TCS.NS", "タタ・コンサルタンシー (TCS)", "Tata Consultancy Services", "IN", "Technology", "たた tcs tata"),
+    ("HDFCBANK.NS", "HDFC銀行 (HDFC Bank)", "HDFC Bank Ltd.", "IN", "Financials", "hdfc いんど銀行"),
+
+    # 欧州株 (オランダ・仏・独・英・スイス・北欧)
+    ("ASML.AS", "ASMLホールディング", "ASML Holding N.V.", "EU", "Semiconductors", "えーえすえむえる asml"),
+    ("MC.PA", "LVMH モエ・ヘネシー・ルイ・ヴィトン", "LVMH Moet Hennessy", "EU", "Consumer Cyclical", "るいびとん lvmh"),
+    ("RMS.PA", "エルメス (Hermes)", "Hermes International", "EU", "Consumer Cyclical", "えるめす hermes"),
+    ("NOVO-B.CO", "ノボ・ノルディスク (Novo Nordisk)", "Novo Nordisk A/S", "EU", "Healthcare", "のぼのるでぃすく novo nordisk"),
+    ("SAP.DE", "SAP SE", "SAP SE", "EU", "Technology", "えすえーぴー sap"),
+    ("SIE.DE", "シーメンス (Siemens)", "Siemens AG", "EU", "Industrials", "しーめんす siemens"),
+    ("NESN.SW", "ネスレ (Nestle)", "Nestle S.A.", "EU", "Consumer Defensive", "ねすれ nestle"),
+    ("AZN.L", "アストラゼネカ (AstraZeneca)", "AstraZeneca PLC", "EU", "Healthcare", "あすとらぜねか astrazeneca"),
+    ("SHEL.L", "シェル (Shell)", "Shell plc", "EU", "Energy", "しぇる shell"),
+
+    # 豪州・カナダ株
+    ("BHP.AX", "BHPグループ (BHP Group)", "BHP Group Ltd.", "AU", "Basic Materials", "bhp ごうしゅう資源"),
+    ("CBA.AX", "コモンウェルス銀行 (CBA)", "Commonwealth Bank of Australia", "AU", "Financials", "こもんうぇるす cba"),
+    ("SHOP.TO", "ショッピファイ (Shopify TSX)", "Shopify Inc.", "CA", "Technology", "しょっぴふぁい shopify"),
+    ("RY.TO", "ロイヤル・バンク・オブ・カナダ", "Royal Bank of Canada", "CA", "Financials", "かなだ銀行 rbc"),
 ]
 
 CATALOG_BY_SYMBOL: Dict[str, tuple[str, str, str, str, str, str]] = {
@@ -396,9 +428,11 @@ def _matches_market_filter(market: str, market_filter: str) -> bool:
     if not market_filter or market_filter == "ALL":
         return True
     if market_filter == "ASEAN":
-        return market in ("SG", "TH", "MY", "ID")
+        return market in ("SG", "TH", "MY", "ID", "VN")
     if market_filter == "ASIA":
-        return market in ("HK", "SG", "TH", "MY", "ID")
+        return market in ("HK", "TW", "KR", "IN", "SG", "TH", "MY", "ID", "VN")
+    if market_filter in ("EU_GLOBAL", "GLOBAL"):
+        return market in ("EU", "AU", "CA", "GLOBAL")
     return market == market_filter
 
 
@@ -470,7 +504,7 @@ def _search_jpx_local(query: str, limit: int = 12) -> List[tuple[int, SearchResu
 
 
 async def _search_yahoo_jp(query: str, market: str = "ALL", limit: int = 10) -> List[SearchResult]:
-    """Query Yahoo!ファイナンス日本 search page — resolves Japanese names for both JP and US/foreign stocks."""
+    """Query Yahoo!ファイナンス日本 search page — resolves Japanese names for JP and global stocks."""
     url = "https://finance.yahoo.co.jp/search/"
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     out: List[SearchResult] = []
@@ -487,22 +521,18 @@ async def _search_yahoo_jp(query: str, market: str = "ALL", limit: int = 10) -> 
                 if not m_sym:
                     continue
                 sym = m_sym.group(1).upper()
-                # Skip indices (^N225), FX (=X), funds (8-char alphanumeric)
-                if sym.startswith("^") or "=" in sym or len(sym) > 12:
+                # Skip indices (^N225), FX (=X), and non-equity long fund codes
+                if sym.startswith("^") or "=" in sym or len(sym) > 15:
                     continue
                 if sym in seen:
                     continue
 
                 txt = " ".join(a.get_text(" ", strip=True).split())
-                if len(txt) < 4 or "OTC" in txt or any(w in txt for w in ["チャート", "ニュース", "掲示板", "企業情報", "株主優待", "時系列"]):
+                if len(txt) < 4 or any(w in txt for w in ["チャート", "ニュース", "掲示板", "企業情報", "株主優待", "時系列"]):
                     continue
 
-                # Parse title cleanly from Yahoo JP card text:
-                # e.g. "9301 東証PRM 三菱倉庫 (株) 1,299.5 ..." or "CRWD NASDAQ クラウドストライク ・ホールディングス 259.64 ..."
                 clean_name = txt
-                # Strip leading ticker + exchange label
-                clean_name = re.sub(r"^[A-Z0-9\.\-]+\s+(?:東証[A-Z]+|名証[A-Z]*|福証|札証|NASDAQ|NYSE|AMEX|HKEX|SGX)\s*", "", clean_name)
-                # Cut off at stock price / timestamp
+                clean_name = re.sub(r"^[A-Z0-9\.\-]+\s+(?:東証[A-Z]+|名証[A-Z]*|福証|札証|NASDAQ|NYSE|AMEX|OTC|HKEX|SGX)\s*", "", clean_name)
                 clean_name = re.split(r"\s+\d[\d,]*\.\d+|\s+\d{1,3}(?:,\d{3})+\s", clean_name)[0].strip()
                 clean_name = re.sub(r"\s*\(株\)\s*", "", clean_name)
                 clean_name = re.sub(r"\s*・\s*", "・", clean_name).strip()
@@ -512,12 +542,9 @@ async def _search_yahoo_jp(query: str, market: str = "ALL", limit: int = 10) -> 
                 m_code = detect_market_from_symbol(sym)
                 if not _matches_market_filter(m_code, market):
                     continue
-                allowed_suffixes = (".T", ".S", ".F", ".N", ".HK", ".SS", ".SZ", ".SI", ".BK", ".KL", ".JK")
-                if "." in sym and not sym.endswith(allowed_suffixes):
-                    continue
 
                 seen.add(sym)
-                m_meta = RAKUTEN_MARKETS.get(m_code, RAKUTEN_MARKETS["US"])
+                m_meta = RAKUTEN_MARKETS.get(m_code, RAKUTEN_MARKETS["GLOBAL"])
                 out.append(
                     SearchResult(
                         symbol=sym,
@@ -538,11 +565,11 @@ async def _search_yahoo_jp(query: str, market: str = "ALL", limit: int = 10) -> 
 
 
 async def _search_yahoo_finance(query: str, market: str = "ALL", limit: int = 10) -> List[SearchResult]:
-    """Query Yahoo Finance global autocomplete search endpoint."""
+    """Query Yahoo Finance global autocomplete search endpoint across ALL worldwide exchanges."""
     url = "https://query2.finance.yahoo.com/v1/finance/search"
     params = {
         "q": query,
-        "quotesCount": 15,
+        "quotesCount": 18,
         "newsCount": 0,
         "enableFuzzyQuery": "true",
         "lang": "ja-JP",
@@ -565,12 +592,9 @@ async def _search_yahoo_finance(query: str, market: str = "ALL", limit: int = 10
                     continue
                 exchange = q_item.get("exchange", "")
                 m_code = detect_market_from_symbol(sym, exchange)
-                allowed_suffixes = (".T", ".S", ".F", ".N", ".HK", ".SS", ".SZ", ".SI", ".BK", ".KL", ".JK")
-                if "." in sym and not sym.upper().endswith(allowed_suffixes):
-                    continue
                 if not _matches_market_filter(m_code, market):
                     continue
-                m = RAKUTEN_MARKETS.get(m_code, RAKUTEN_MARKETS["US"])
+                m = RAKUTEN_MARKETS.get(m_code, RAKUTEN_MARKETS["GLOBAL"])
                 cat = get_catalog_entry(sym)
                 display_name = cat["name"] if cat else (q_item.get("shortname") or q_item.get("longname") or sym)
                 name_en = q_item.get("longname") or q_item.get("shortname") or sym

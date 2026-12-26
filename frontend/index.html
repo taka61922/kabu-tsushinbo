@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="editorial">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>株式通信簿 | 日本・米国・アジア株 4軸評価＆買い時予測</title>
+  <meta name="description" content="楽天証券取扱の日本・米国・アジア株を対象に、①業績 ②財務 ③株価指標 ④開示・ニュースの4軸通信簿、適正買値算出、過去3年の月次周期による買い月予測を自動分析するWebアプリ。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;600;700&family=Noto+Serif+JP:wght@600;700;900&display=swap" rel="stylesheet" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='4' width='56' height='56' rx='12' fill='%23fbecea' stroke='%23c2362b' stroke-width='5'/%3E%3Ctext x='32' y='45' text-anchor='middle' font-size='34' font-family='serif' font-weight='bold' fill='%23c2362b'%3E%E9%80%9A%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar" id="app-header">
+    <div class="topbar-inner">
+      <div class="brand" id="brand-logo" role="button" tabindex="0" title="ホームに戻る">
+        <span class="brand-seal" aria-hidden="true">通</span>
+        <div class="brand-text">
+          <span class="brand-title">株式通信簿</span>
+          <span class="brand-sub">日本・米国・アジア株 4軸評価＆周期予測</span>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="メインナビゲーション">
+        <button class="nav-tab active" id="nav-tab-report" data-view="report" type="button">通信簿分析</button>
+        <button class="nav-tab" id="nav-tab-scanner" data-view="scanner" type="button">
+          一括スキャン <span class="nav-count" id="watchlist-count-badge">0</span>
+        </button>
+        <button class="nav-tab" id="nav-tab-compare" data-view="compare" type="button">
+          銘柄比較 <span class="nav-count" id="compare-count-badge">0</span>
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="preset-quick-wrap">
+          <label for="quick-preset-select" class="sr-only">評価スタイル</label>
+          <select id="quick-preset-select" class="select-compact" title="投資スタイルプリセット切替">
+            <option value="balanced">バランス型</option>
+            <option value="value">バリュー重視</option>
+            <option value="growth">グロース重視</option>
+            <option value="dividend">高配当重視</option>
+          </select>
+        </div>
+        <button class="icon-btn" id="theme-toggle-btn" type="button" title="ライト／ナイトテーマ切替" aria-label="テーマ切替">
+          <span id="theme-icon">☾</span>
+        </button>
+        <button class="btn-outline" id="open-settings-btn" type="button">
+          <span aria-hidden="true">⚙</span> 詳細設定
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Search & Market Selector Bar -->
+    <section class="search-section" aria-label="銘柄検索">
+      <div class="search-header-row">
+        <h1 class="page-headline">企業の「稼ぐ力・安全性・割安度・変化」を通信簿で可視化</h1>
+        <div class="market-pills" id="market-filter-pills" role="tablist" aria-label="対象市場フィルタ">
+          <button class="market-pill active" data-market="ALL" type="button">すべて</button>
+          <button class="market-pill" data-market="JP" type="button">🇯🇵 日本株</button>
+          <button class="market-pill" data-market="US" type="button">🇺🇸 米国株</button>
+          <button class="market-pill" data-market="HK" type="button">🇭🇰 中国・香港</button>
+          <button class="market-pill" data-market="ASEAN" type="button">🌏 アセアン</button>
+        </div>
+      </div>
+
+      <div class="search-box-wrap">
+        <form id="stock-search-form" class="search-form" autocomplete="off">
+          <span class="search-icon" aria-hidden="true">⌕</span>
+          <input
+            type="text"
+            id="stock-search-input"
+            class="search-input"
+            placeholder="会社名・読み・銘柄コードを入力（例: トヨタ / 7203 / NVDA / テンセント / DBS / PTT.BK）"
+            aria-label="会社名または銘柄コード"
+          />
+          <button type="submit" id="stock-search-submit" class="btn-primary">通信簿を作成</button>
+        </form>
+        <div id="search-dropdown" class="search-dropdown hidden" role="listbox" aria-label="検索候補"></div>
+      </div>
+
+      <div class="quick-picks-row" id="quick-picks-row">
+        <span class="quick-picks-label">注目銘柄:</span>
+        <button class="quick-chip" data-symbol="7203.T" type="button">🇯🇵 7203 トヨタ</button>
+        <button class="quick-chip" data-symbol="7974.T" type="button">🇯🇵 7974 任天堂</button>
+        <button class="quick-chip" data-symbol="8058.T" type="button">🇯🇵 8058 三菱商事</button>
+        <button class="quick-chip" data-symbol="6861.T" type="button">🇯🇵 6861 キーエンス</button>
+        <button class="quick-chip" data-symbol="NVDA" type="button">🇺🇸 NVDA エヌビディア</button>
+        <button class="quick-chip" data-symbol="AAPL" type="button">🇺🇸 AAPL アップル</button>
+        <button class="quick-chip" data-symbol="0700.HK" type="button">🇭🇰 0700 テンセント</button>
+        <button class="quick-chip" data-symbol="D05.SI" type="button">🇸🇬 D05 DBS銀行</button>
+        <button class="quick-chip" data-symbol="PTT.BK" type="button">🇹🇭 PTT タイ石油</button>
+        <button class="quick-chip" data-symbol="BBCA.JK" type="button">🇮🇩 BBCA インドネシアBCA</button>
+      </div>
+    </section>
+
+    <!-- Global Status / Error Toast -->
+    <div id="status-banner" class="status-banner hidden" role="status"></div>
+
+    <!-- VIEW 1: Individual Report Card -->
+    <section id="view-report" class="view-pane active" aria-label="個別銘柄 通信簿">
+      <div id="report-loading" class="loading-panel hidden">
+        <div class="loading-spinner"></div>
+        <div class="loading-text-group">
+          <p class="loading-title" id="loading-title">株式データ・財務諸表・過去3年月次データを収集中...</p>
+          <p class="loading-sub">①業績 → ②財務 → ③株価指標 → ④開示ニュースの採点と適正買値・周期性解析を実行しています</p>
+        </div>
+      </div>
+
+      <div id="report-empty" class="empty-hero">
+        <div class="empty-grid">
+          <div class="empty-card">
+            <span class="empty-num">01</span>
+            <h2>4軸の株式通信簿</h2>
+            <p>①業績（稼ぐ力）→ ②財務（安全性）→ ③株価指標（割安・割高）→ ④開示・ニュース（変化）を100点満点・S〜D評価と5段階評定で採点します。</p>
+          </div>
+          <div class="empty-card">
+            <span class="empty-num">02</span>
+            <h2>「いま買いか・いくらなら買いか」</h2>
+            <p>成長調整PER・ROE連動PBR・グレアム数・簡易DCF・配当利回り・アナリスト目標の最大6モデルを統合し、安全域込みの買い目安価格を算出します。</p>
+          </div>
+          <div class="empty-card">
+            <span class="empty-num">03</span>
+            <h2>過去3年の月次周期＆買い月予測</h2>
+            <p>過去3年間のうち2年間の月ごとの上がり下がりが類似している銘柄を検出し、底打ち・反発しやすい「買いの月」を予測します。</p>
+          </div>
+        </div>
+      </div>
+
+      <article id="report-content" class="report-content hidden">
+        <!-- Populated dynamically by app.js -->
+      </article>
+    </section>
+
+    <!-- VIEW 2: Watchlist & Batch Scanner -->
+    <section id="view-scanner" class="view-pane hidden" aria-label="ウォッチリスト一括スキャン">
+      <div class="panel-card">
+        <div class="panel-head-row">
+          <div>
+            <h2 class="section-title">ウォッチリスト一括通信簿＆周期性スキャン</h2>
+            <p class="section-sub">登録銘柄の総合評価・買い判定・過去3年の月次周期性（買いの月）を一括でランキング比較します。</p>
+          </div>
+          <div class="panel-actions">
+            <button id="run-batch-scan-btn" class="btn-primary" type="button">一括スキャン実行</button>
+          </div>
+        </div>
+
+        <div class="watchlist-chips-bar" id="watchlist-chips-bar"></div>
+        <div id="scanner-loading" class="loading-panel compact hidden">
+          <div class="loading-spinner"></div>
+          <p class="loading-title">登録銘柄を一括分析中（数秒〜十数秒かかります）...</p>
+        </div>
+        <div id="scanner-results" class="scanner-table-wrap"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: Side-by-Side Comparison -->
+    <section id="view-compare" class="view-pane hidden" aria-label="銘柄横並び比較">
+      <div class="panel-card">
+        <div class="panel-head-row">
+          <div>
+            <h2 class="section-title">銘柄通信簿 横並び比較（最大4銘柄）</h2>
+            <p class="section-sub">個別銘柄の通信簿画面で「比較に追加」を押すと、ここに並んで4軸スコア・適正買値・買いの月を比較できます。</p>
+          </div>
+          <div class="panel-actions">
+            <button id="clear-compare-btn" class="btn-outline" type="button">比較リストをクリア</button>
+          </div>
+        </div>
+        <div id="compare-container" class="compare-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <div class="container footer-inner">
+      <p>株式通信簿 (Kabu Tsushinbo) — 対象：楽天証券取扱 日本株・米国株・中国/香港株・アセアン株</p>
+      <p class="disclaimer">※本アプリの評価・適正株価・周期性予測は公開データに基づく自動分析であり、投資助言ではありません。最終的な投資判断はご自身の責任で行ってください。</p>
+    </div>
+  </footer>
+
+  <!-- Comprehensive Settings Modal -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="settings-modal-title">詳細設定（もりもりカスタマイズ）</h2>
+          <p class="modal-sub">評価ウェイト・割安基準・バリュエーションモデル・周期性しきい値・外部API連携を自由に調整できます。</p>
+        </div>
+        <button id="close-settings-btn" class="icon-btn" type="button" aria-label="閉じる">✕</button>
+      </div>
+
+      <div class="modal-tabs" role="tablist">
+        <button class="modal-tab active" data-stab="weights" type="button">投資スタイル・4軸ウェイト</button>
+        <button class="modal-tab" data-stab="valuation" type="button">割安基準・買値モデル</button>
+        <button class="modal-tab" data-stab="seasonality" type="button">3年周期性ルール</button>
+        <button class="modal-tab" data-stab="apis" type="button">外部API連携</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Tab 1: Style & Weights -->
+        <div class="stab-pane active" id="stab-weights">
+          <div class="form-group">
+            <label class="form-label">投資スタイルプリセット（ワンクリック適用）</label>
+            <div class="preset-cards" id="modal-preset-cards"></div>
+          </div>
+
+          <div class="form-group">
+            <div class="label-row">
+              <label class="form-label">4軸スコア配点ウェイト</label>
+              <span class="mono-note" id="weight-total-note">合計: 100%</span>
+            </div>
+            <div class="slider-grid">
+              <div class="slider-item">
+                <div class="slider-head"><span>① 業績（稼ぐ力）</span><strong id="w-val-earnings" class="mono">30%</strong></div>
+                <input type="range" id="set-w-earnings" min="5" max="60" step="5" value="30" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-head"><span>② 財務（安全性）</span><strong id="w-val-financial" class="mono">25%</strong></div>
+                <input type="range" id="set-w-financial" min="5" max="60" step="5" value="25" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-head"><span>③ 株価指標（割安・割高）</span><strong id="w-val-valuation" class="mono">25%</strong></div>
+                <input type="range" id="set-w-valuation" min="5" max="60" step="5" value="25" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-head"><span>④ 開示・ニュース（変化）</span><strong id="w-val-disclosure" class="mono">20%</strong></div>
+                <input type="range" id="set-w-disclosure" min="5" max="60" step="5" value="20" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Valuation & Buy Price Rules -->
+        <div class="stab-pane hidden" id="stab-valuation">
+          <div class="field-grid-3">
+            <div class="field-box">
+              <label for="set-per-jp">日本株 基準PER (倍)</label>
+              <input type="number" id="set-per-jp" step="0.5" min="5" max="60" />
+            </div>
+            <div class="field-box">
+              <label for="set-per-us">米国株 基準PER (倍)</label>
+              <input type="number" id="set-per-us" step="0.5" min="5" max="60" />
+            </div>
+            <div class="field-box">
+              <label for="set-per-asia">アジア株 基準PER (倍)</label>
+              <input type="number" id="set-per-asia" step="0.5" min="5" max="60" />
+            </div>
+            <div class="field-box">
+              <label for="set-pbr">基準PBR (倍)</label>
+              <input type="number" id="set-pbr" step="0.1" min="0.5" max="10" />
+            </div>
+            <div class="field-box">
+              <label for="set-roe">目標ROE (%)</label>
+              <input type="number" id="set-roe" step="0.5" min="3" max="40" />
+            </div>
+            <div class="field-box">
+              <label for="set-div">目標配当利回り (%)</label>
+              <input type="number" id="set-div" step="0.1" min="0.5" max="12" />
+            </div>
+          </div>
+
+          <div class="field-grid-3 mt-16">
+            <div class="field-box highlight-field">
+              <label for="set-mos">安全域マージン (%)</label>
+              <input type="number" id="set-mos" step="1" min="0" max="45" />
+              <small>適正株価からこの％割引いた水準を「買い目安価格」とします</small>
+            </div>
+            <div class="field-box">
+              <label for="set-dcf-r">DCF割引率 WACC (%)</label>
+              <input type="number" id="set-dcf-r" step="0.5" min="4" max="20" />
+            </div>
+            <div class="field-box">
+              <label for="set-dcf-g">DCF永久成長率 (%)</label>
+              <input type="number" id="set-dcf-g" step="0.2" min="0.5" max="5" />
+            </div>
+          </div>
+
+          <div class="form-group mt-16">
+            <label class="form-label">適正株価算出に使用するモデル</label>
+            <div class="checkbox-grid">
+              <label class="check-card"><input type="checkbox" id="set-m-per" /> 成長調整PERモデル</label>
+              <label class="check-card"><input type="checkbox" id="set-m-pbr" /> ROE連動PBRモデル</label>
+              <label class="check-card"><input type="checkbox" id="set-m-graham" /> グレアム数（保守的）</label>
+              <label class="check-card"><input type="checkbox" id="set-m-dcf" /> 簡易2段階DCFモデル</label>
+              <label class="check-card"><input type="checkbox" id="set-m-div" /> 配当利回り逆算モデル</label>
+              <label class="check-card"><input type="checkbox" id="set-m-analyst" /> アナリスト目標株価</label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Seasonality Rules -->
+        <div class="stab-pane hidden" id="stab-seasonality">
+          <p class="helper-box">
+            過去3年間の月次推移から、任意の2年間ペアが「どれだけ同じ上がり下がり周期を描いているか」を判定するしきい値です。しきい値を下げるとより多くの銘柄で周期候補を検出、上げると厳格に強い周期銘柄のみ抽出します。
+          </p>
+          <div class="slider-grid mt-16">
+            <div class="slider-item">
+              <div class="slider-head">
+                <span>2年間類似度の相関係数しきい値 (r)</span>
+                <strong id="sea-corr-val" class="mono">0.45</strong>
+              </div>
+              <input type="range" id="set-sea-corr" min="0.20" max="0.80" step="0.05" value="0.45" />
+            </div>
+            <div class="slider-item">
+              <div class="slider-head">
+                <span>月ごとの騰落方向一致率しきい値 (%)</span>
+                <strong id="sea-dir-val" class="mono">66.7% (8/12ヶ月)</strong>
+              </div>
+              <input type="range" id="set-sea-dir" min="50" max="85" step="2.5" value="66.7" />
+            </div>
+          </div>
+          <div class="field-box mt-16">
+            <label for="set-sea-mode">類似度判定ベース</label>
+            <select id="set-sea-mode">
+              <option value="hybrid">ハイブリッド（月次騰落率60% ＋ 年内季節波カーブ40%）推奨</option>
+              <option value="return">月次騰落率（前月比%）の相関のみ重視</option>
+              <option value="level">年内季節波カーブ（トレンド除去後価格位置）重視</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Tab 4: External Data Sources & Optional APIs -->
+        <div class="stab-pane hidden" id="stab-apis">
+          <p class="helper-box">
+            基本機能は <strong>APIキー不要（Yahoo Finance ＋ Google News RSS）</strong> でそのまま動作します。さらに精度を高めたい場合、以下の公式APIキーを任意で追加できます（ローカル <code>data/settings.json</code> に保存、Gitには含まれません）。
+          </p>
+
+          <div class="checkbox-grid mt-12">
+            <label class="check-card"><input type="checkbox" id="set-ds-yfnews" /> Yahoo Finance ニュース取得</label>
+            <label class="check-card"><input type="checkbox" id="set-ds-gnews" /> Google News RSS（日本語/英語ニュース・適時開示話題）</label>
+          </div>
+
+          <div class="api-card-list mt-16">
+            <div class="api-card">
+              <div class="api-card-head">
+                <div>
+                  <strong>J-Quants API（日本取引所グループ公式）</strong>
+                  <span class="api-badge" id="badge-jquants">未設定</span>
+                </div>
+                <button class="btn-mini" data-test-api="jquants" type="button">接続テスト</button>
+              </div>
+              <p class="api-desc">日本株の最新決算短信サマリー・公式業績予想を補強します。</p>
+              <div class="field-grid-2">
+                <div class="field-box">
+                  <label for="set-jquants-token">リフレッシュトークン</label>
+                  <input type="password" id="set-jquants-token" placeholder="任意: J-Quants Refresh Token" />
+                </div>
+                <div class="field-box">
+                  <label for="set-jquants-email">または メールアドレス</label>
+                  <input type="email" id="set-jquants-email" placeholder="任意: 登録メール" />
+                </div>
+              </div>
+              <div class="api-test-msg" id="test-msg-jquants"></div>
+            </div>
+
+            <div class="api-card">
+              <div class="api-card-head">
+                <div>
+                  <strong>金融庁 EDINET API v2</strong>
+                  <span class="api-badge" id="badge-edinet">未設定</span>
+                </div>
+                <button class="btn-mini" data-test-api="edinet" type="button">接続テスト</button>
+              </div>
+              <p class="api-desc">有価証券報告書・大量保有報告書・臨時報告書など最新の法定開示を取得します。</p>
+              <div class="field-box">
+                <label for="set-edinet-key">Subscription-Key</label>
+                <input type="password" id="set-edinet-key" placeholder="任意: EDINET API v2 Key" />
+              </div>
+              <div class="api-test-msg" id="test-msg-edinet"></div>
+            </div>
+
+            <div class="api-card">
+              <div class="api-card-head">
+                <div>
+                  <strong>Finnhub API（米国・グローバル株ニュース＆評価）</strong>
+                  <span class="api-badge" id="badge-finnhub">未設定</span>
+                </div>
+                <button class="btn-mini" data-test-api="finnhub" type="button">接続テスト</button>
+              </div>
+              <p class="api-desc">米国株などの企業ニュースとアナリスト推奨トレンドを補強します。</p>
+              <div class="field-box">
+                <label for="set-finnhub-key">API Key</label>
+                <input type="password" id="set-finnhub-key" placeholder="任意: Finnhub API Key" />
+              </div>
+              <div class="api-test-msg" id="test-msg-finnhub"></div>
+            </div>
+
+            <div class="api-card">
+              <div class="api-card-head">
+                <div>
+                  <strong>Alpha Vantage API（米国株ファンダメンタル予備）</strong>
+                  <span class="api-badge" id="badge-alpha">未設定</span>
+                </div>
+                <button class="btn-mini" data-test-api="alpha_vantage" type="button">接続テスト</button>
+              </div>
+              <div class="field-box">
+                <label for="set-av-key">API Key</label>
+                <input type="password" id="set-av-key" placeholder="任意: Alpha Vantage API Key" />
+              </div>
+              <div class="api-test-msg" id="test-msg-alpha_vantage"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="reset-settings-btn" class="btn-ghost" type="button">デフォルトに戻す</button>
+        <div class="modal-footer-right">
+          <button id="cancel-settings-btn" class="btn-outline" type="button">キャンセル</button>
+          <button id="save-settings-btn" class="btn-primary" type="button">設定を保存して再計算</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

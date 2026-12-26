@@ -1,0 +1,430 @@
+"""Multi-market stock catalog and search resolver for Rakuten Securities markets (JP, US, HK/CN, ASEAN)."""
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List, Optional
+import httpx
+
+from .config import RAKUTEN_MARKETS, detect_market_from_symbol
+from .models import SearchResult
+
+# 楽天証券取扱の主要銘柄カタログ（日本語名・読み・英語名・コードの即時検索用）
+# (symbol, name_ja, name_en, market, sector, aliases)
+BUILT_IN_CATALOG: List[tuple[str, str, str, str, str, str]] = [
+    # 日本株 (東証 .T)
+    ("7203.T", "トヨタ自動車", "Toyota Motor", "JP", "輸送用機器", "とよた toyota 7203"),
+    ("6758.T", "ソニーグループ", "Sony Group", "JP", "電気機器", "そにー sony 6758"),
+    ("7974.T", "任天堂", "Nintendo", "JP", "その他製品", "にんてんどう nintendo 7974"),
+    ("8058.T", "三菱商事", "Mitsubishi Corp", "JP", "卸売業", "みつびししょうじ mitsubishi 8058"),
+    ("8031.T", "三井物産", "Mitsui & Co", "JP", "卸売業", "みついぶっさん mitsui 8031"),
+    ("8001.T", "伊藤忠商事", "ITOCHU", "JP", "卸売業", "いとうちゅう itochu 8001"),
+    ("8053.T", "住友商事", "Sumitomo Corp", "JP", "卸売業", "すみともしょうじ sumitomo 8053"),
+    ("8002.T", "丸紅", "Marubeni", "JP", "卸売業", "まるべに marubeni 8002"),
+    ("8306.T", "三菱UFJフィナンシャル・グループ", "Mitsubishi UFJ Financial", "JP", "銀行業", "mufg みつびしufj 8306"),
+    ("8316.T", "三井住友フィナンシャルグループ", "Sumitomo Mitsui Financial", "JP", "銀行業", "smfg みついすみとも 8316"),
+    ("8411.T", "みずほフィナンシャルグループ", "Mizuho Financial", "JP", "銀行業", "みずほ mizuho 8411"),
+    ("9984.T", "ソフトバンクグループ", "SoftBank Group", "JP", "情報・通信業", "sbg そふとばんく 9984"),
+    ("9434.T", "ソフトバンク", "SoftBank Corp", "JP", "情報・通信業", "そふとばんく 9434"),
+    ("9432.T", "日本電信電話 (NTT)", "NTT", "JP", "情報・通信業", "ntt えぬてぃーてぃー 9432"),
+    ("9433.T", "KDDI", "KDDI Corp", "JP", "情報・通信業", "au けーでぃーでぃーあい 9433"),
+    ("6861.T", "キーエンス", "Keyence", "JP", "電気機器", "きーえんす keyence 6861"),
+    ("8035.T", "東京エレクトロン", "Tokyo Electron", "JP", "電気機器", "とうきょうえれくとろん tel 8035"),
+    ("6857.T", "アドバンテスト", "Advantest", "JP", "電気機器", "あどばんてすと advantest 6857"),
+    ("6146.T", "ディスコ", "Disco Corp", "JP", "機械", "でぃすこ disco 6146"),
+    ("6920.T", "レーザーテック", "Lasertec", "JP", "電気機器", "れーざーてっく lasertec 6920"),
+    ("6501.T", "日立製作所", "Hitachi", "JP", "電気機器", "ひたち hitachi 6501"),
+    ("6503.T", "三菱電機", "Mitsubishi Electric", "JP", "電気機器", "みつびしでんき 6503"),
+    ("7011.T", "三菱重工業", "Mitsubishi Heavy Industries", "JP", "機械", "みつびしじゅうこう mhi 7011"),
+    ("7012.T", "川崎重工業", "Kawasaki Heavy Industries", "JP", "輸送用機器", "かわさきじゅうこう khi 7012"),
+    ("7013.T", "IHI", "IHI Corp", "JP", "機械", "あいえいちあい 7013"),
+    ("9983.T", "ファーストリテイリング", "Fast Retailing", "JP", "小売業", "ユニクロ uniqlo 9983"),
+    ("4063.T", "信越化学工業", "Shin-Etsu Chemical", "JP", "化学", "しんえつかがく 4063"),
+    ("4502.T", "武田薬品工業", "Takeda Pharmaceutical", "JP", "医薬品", "たけだやくひん takeda 4502"),
+    ("4519.T", "中外製薬", "Chugai Pharmaceutical", "JP", "医薬品", "ちゅうがいせいやく 4519"),
+    ("4568.T", "第一三共", "Daiichi Sankyo", "JP", "医薬品", "だいいちさんきょう 4568"),
+    ("6098.T", "リクルートホールディングス", "Recruit Holdings", "JP", "サービス業", "りくるーと recruit 6098"),
+    ("4661.T", "オリエンタルランド", "Oriental Land", "JP", "サービス業", "ディズニー olc 4661"),
+    ("2914.T", "日本たばこ産業 (JT)", "Japan Tobacco", "JP", "食料品", "jt じぇいてぃー 2914"),
+    ("7267.T", "本田技研工業 (ホンダ)", "Honda Motor", "JP", "輸送用機器", "ほんだ honda 7267"),
+    ("6902.T", "デンソー", "Denso", "JP", "輸送用機器", "でんそー denso 6902"),
+    ("6367.T", "ダイキン工業", "Daikin Industries", "JP", "機械", "だいきん daikin 6367"),
+    ("6954.T", "ファナック", "Fanuc", "JP", "電気機器", "ふぁなっく fanuc 6954"),
+    ("6981.T", "村田製作所", "Murata Manufacturing", "JP", "電気機器", "むらたせいさくしょ murata 6981"),
+    ("6762.T", "TDK", "TDK Corp", "JP", "電気機器", "てぃーでぃーけー 6762"),
+    ("4755.T", "楽天グループ", "Rakuten Group", "JP", "サービス業", "らくてん rakuten 4755"),
+    ("3382.T", "セブン＆アイ・ホールディングス", "Seven & i Holdings", "JP", "小売業", "せぶん seven 3382"),
+    ("8267.T", "イオン", "AEON", "JP", "小売業", "いおん aeon 8267"),
+    ("9020.T", "東日本旅客鉄道 (JR東日本)", "JR East", "JP", "陸運業", "jrひがしにほん 9020"),
+    ("9022.T", "東海旅客鉄道 (JR東海)", "JR Central", "JP", "陸運業", "jrとうかい 9022"),
+    ("9202.T", "ANAホールディングス", "ANA Holdings", "JP", "空運業", "えーえぬえー 全日空 ana 9202"),
+    ("9201.T", "日本航空 (JAL)", "Japan Airlines", "JP", "空運業", "じゃる jal 9201"),
+    ("9101.T", "日本郵船", "NYK Line", "JP", "海運業", "にっぽんゆうせん nyk 9101"),
+    ("9104.T", "商船三井", "Mitsui O.S.K. Lines", "JP", "海運業", "しょうせんみつい mol 9104"),
+    ("8766.T", "東京海上ホールディングス", "Tokio Marine", "JP", "保険業", "とうきょうかいじょう 8766"),
+    ("8591.T", "オリックス", "ORIX", "JP", "その他金融業", "おりっくす orix 8591"),
+    ("5401.T", "日本製鉄", "Nippon Steel", "JP", "鉄鋼", "にっぽんせいてつ 5401"),
+    ("1605.T", "INPEX", "INPEX Corp", "JP", "鉱業", "いんぺっくす 1605"),
+    ("2802.T", "味の素", "Ajinomoto", "JP", "食料品", "あじのもと ajinomoto 2802"),
+    ("4901.T", "富士フイルムホールディングス", "Fujifilm Holdings", "JP", "化学", "ふじふいるむ fujifilm 4901"),
+    ("7751.T", "キヤノン", "Canon", "JP", "電気機器", "きゃのん canon 7751"),
+    ("6273.T", "SMC", "SMC Corp", "JP", "機械", "えすえむしー 6273"),
+    ("6594.T", "ニデック", "Nidec", "JP", "電気機器", "日本電産 にでっく nidec 6594"),
+    ("4385.T", "メルカリ", "Mercari", "JP", "情報・通信業", "めるかり mercari 4385"),
+    ("9697.T", "カプコン", "Capcom", "JP", "情報・通信業", "かぷこん capcom 9697"),
+    ("7832.T", "バンダイナムコホールディングス", "Bandai Namco", "JP", "その他製品", "ばんだいなむこ 7832"),
+    ("8801.T", "三井不動産", "Mitsui Fudosan", "JP", "不動産業", "みついふどうさん 8801"),
+    ("8802.T", "三菱地所", "Mitsubishi Estate", "JP", "不動産業", "みつびしじしょ 8802"),
+    ("1925.T", "大和ハウス工業", "Daiwa House", "JP", "建設業", "だいわはうす 1925"),
+    ("1928.T", "積水ハウス", "Sekisui House", "JP", "建設業", "せきすいはうす 1928"),
+    ("2502.T", "アサヒグループホールディングス", "Asahi Group", "JP", "食料品", "あさひビール asahi 2502"),
+    ("2503.T", "キリンホールディングス", "Kirin Holdings", "JP", "食料品", "きりん kirin 2503"),
+    ("4452.T", "花王", "Kao Corp", "JP", "化学", "かおう kao 4452"),
+    ("4911.T", "資生堂", "Shiseido", "JP", "化学", "しせいどう shiseido 4911"),
+
+    # 米国株 (NYSE / NASDAQ)
+    ("AAPL", "アップル (Apple)", "Apple Inc.", "US", "Technology", "あっぷる apple iphone"),
+    ("MSFT", "マイクロソフト (Microsoft)", "Microsoft Corp.", "US", "Technology", "まいくろそふと microsoft"),
+    ("NVDA", "エヌビディア (NVIDIA)", "NVIDIA Corp.", "US", "Semiconductors", "えぬびでぃあ nvidia ai"),
+    ("GOOGL", "アルファベット (Google)", "Alphabet Inc.", "US", "Communication", "ぐーぐる google alphabet"),
+    ("AMZN", "アマゾン (Amazon)", "Amazon.com Inc.", "US", "Consumer Cyclical", "あまぞん amazon aws"),
+    ("META", "メタ・プラットフォームズ (Meta)", "Meta Platforms", "US", "Communication", "めた facebook instagram meta"),
+    ("TSLA", "テスラ (Tesla)", "Tesla Inc.", "US", "Automotive", "てすら tesla ev"),
+    ("AVGO", "ブロードコム (Broadcom)", "Broadcom Inc.", "US", "Semiconductors", "ぶろーどこむ broadcom"),
+    ("BRK-B", "バークシャー・ハサウェイ B", "Berkshire Hathaway B", "US", "Financials", "ばーくしゃー バフェット berkshire"),
+    ("LLY", "イーライ・リリー (Eli Lilly)", "Eli Lilly and Co.", "US", "Healthcare", "いーらいりりー lilly"),
+    ("JPM", "JPモルガン・チェース", "JPMorgan Chase", "US", "Financials", "jpもるがん jpmorgan"),
+    ("V", "ビザ (Visa)", "Visa Inc.", "US", "Financials", "びざ visa"),
+    ("MA", "マスターカード (Mastercard)", "Mastercard Inc.", "US", "Financials", "ますたーかーど mastercard"),
+    ("WMT", "ウォルマート (Walmart)", "Walmart Inc.", "US", "Consumer Defensive", "うぉるまーと walmart"),
+    ("COST", "コストコ (Costco)", "Costco Wholesale", "US", "Consumer Defensive", "こすとこ costco"),
+    ("KO", "コカ・コーラ (Coca-Cola)", "The Coca-Cola Co.", "US", "Consumer Defensive", "こかこーら cocacola"),
+    ("PG", "P&G (プロクター・アンド・ギャンブル)", "Procter & Gamble", "US", "Consumer Defensive", "ぴーあんどじー pg"),
+    ("JNJ", "ジョンソン・エンド・ジョンソン", "Johnson & Johnson", "US", "Healthcare", "じょんそん jnj"),
+    ("MCD", "マクドナルド (McDonald's)", "McDonald's Corp.", "US", "Consumer Cyclical", "まくどなるど mcdonalds"),
+    ("DIS", "ウォルト・ディズニー", "Walt Disney Co.", "US", "Communication", "でぃずにー disney"),
+    ("NFLX", "ネットフリックス (Netflix)", "Netflix Inc.", "US", "Communication", "ねっとふりっくす netflix"),
+    ("AMD", "AMD (アドバンスト・マイクロ・デバイセズ)", "Advanced Micro Devices", "US", "Semiconductors", "えーえむでぃー amd"),
+    ("INTC", "インテル (Intel)", "Intel Corp.", "US", "Semiconductors", "いんてる intel"),
+    ("PLTR", "パランティア (Palantir)", "Palantir Technologies", "US", "Technology", "ぱらんてぃあ palantir"),
+    ("CRM", "セールスフォース (Salesforce)", "Salesforce Inc.", "US", "Technology", "せーるすふぉーす salesforce"),
+    ("ORCL", "オラクル (Oracle)", "Oracle Corp.", "US", "Technology", "おらくる oracle"),
+    ("XOM", "エクソンモービル (Exxon Mobil)", "Exxon Mobil Corp.", "US", "Energy", "えくそん exxon"),
+    ("TSM", "TSMC (台湾積体電路製造 ADR)", "Taiwan Semiconductor ADR", "US", "Semiconductors", "tsmc 台湾セミコンダクター"),
+    ("ARM", "アーム・ホールディングス (Arm)", "Arm Holdings plc", "US", "Semiconductors", "あーむ arm"),
+
+    # 中国・香港株 (HKEX .HK / A株 .SS .SZ) — 楽天証券中国株式
+    ("0700.HK", "テンセント (騰訊控股)", "Tencent Holdings", "HK", "Communication", "てんせんと tencent 700 0700"),
+    ("9988.HK", "アリババ・グループ (阿里巴巴)", "Alibaba Group", "HK", "Consumer Cyclical", "ありばば alibaba 9988"),
+    ("1211.HK", "BYD (比亜迪)", "BYD Company", "HK", "Automotive", "びーわいでぃー byd 1211"),
+    ("1810.HK", "シャオミ (小米集団)", "Xiaomi Corp.", "HK", "Technology", "しゃおみ xiaomi 1810"),
+    ("3690.HK", "美団 (Meituan)", "Meituan", "HK", "Consumer Cyclical", "めいとぅあん びだん meituan 3690"),
+    ("9618.HK", "JDドットコム (京東集団)", "JD.com Inc.", "HK", "Consumer Cyclical", "じぇいでぃー jd 9618"),
+    ("9999.HK", "ネットイース (網易)", "NetEase Inc.", "HK", "Communication", "ねっといーす netease 9999"),
+    ("0941.HK", "チャイナ・モバイル (中国移動)", "China Mobile", "HK", "Communication", "ちゃいなもばいる 941 0941"),
+    ("1299.HK", "AIAグループ (友邦保険)", "AIA Group", "HK", "Financials", "えーあいえー aia 1299"),
+    ("0005.HK", "HSBCホールディングス", "HSBC Holdings", "HK", "Financials", "えいちえすびーしー hsbc 5 0005"),
+    ("0388.HK", "香港取引所 (HKEX)", "Hong Kong Exchanges", "HK", "Financials", "ほんこんとりひきじょ hkex 388 0388"),
+    ("2318.HK", "中国平安保険 (Ping An)", "Ping An Insurance", "HK", "Financials", "へいあんほけん ping an 2318"),
+    ("0883.HK", "CNOOC (中国海洋石油)", "CNOOC Ltd.", "HK", "Energy", "しーぬっく cnooc 883 0883"),
+    ("600519.SS", "貴州茅台酒 (Kweichow Moutai)", "Kweichow Moutai", "HK", "Consumer Defensive", "まおたい moutai 600519"),
+
+    # シンガポール株 (SGX .SI) — 楽天証券アセアン株式
+    ("D05.SI", "DBSグループ (DBS Group)", "DBS Group Holdings", "SG", "Financials", "dbs しんがぽーる銀行 d05"),
+    ("O39.SI", "OCBC銀行 (華僑銀行)", "Oversea-Chinese Banking", "SG", "Financials", "ocbc o39"),
+    ("U11.SI", "UOB (大華銀行)", "United Overseas Bank", "SG", "Financials", "uob u11"),
+    ("C6L.SI", "シンガポール航空 (SIA)", "Singapore Airlines", "SG", "Industrials", "しんがぽーるこうくう sia c6l"),
+    ("Z74.SI", "シングテル (Singtel)", "Singapore Telecom", "SG", "Communication", "しんぐてる singtel z74"),
+    ("C38U.SI", "キャピタランド統合商業トラスト", "CapitaLand Integrated Commercial", "SG", "Real Estate", "きゃぴたらんど capitaland"),
+    ("BN4.SI", "ケッペル (Keppel)", "Keppel Ltd.", "SG", "Industrials", "けっぺる keppel bn4"),
+
+    # タイ株 (SET .BK) — 楽天証券アセアン株式
+    ("PTT.BK", "PTT (タイ石油公社)", "PTT Public Company", "TH", "Energy", "ぴーてぃーてぃー タイ石油 ptt"),
+    ("ADVANC.BK", "AIS (アドバンスト・インフォ・サービス)", "Advanced Info Service", "TH", "Communication", "えーあいえす ais advanc"),
+    ("AOT.BK", "タイ空港公社 (Airports of Thailand)", "Airports of Thailand", "TH", "Industrials", "たいくうこう aot"),
+    ("CPALL.BK", "CPオール (タイ セブンイレブン)", "CP ALL Public Co.", "TH", "Consumer Defensive", "しーぴーおーる cpall"),
+    ("BDMS.BK", "バンコク・ドゥシット・メディカル", "Bangkok Dusit Medical", "TH", "Healthcare", "ばんこく病院 bdms"),
+    ("KBANK.BK", "カシコン銀行 (Kasikornbank)", "Kasikornbank", "TH", "Financials", "かしこん kbank"),
+    ("DELTA.BK", "デルタ電子タイランド", "Delta Electronics Thailand", "TH", "Technology", "でるた delta"),
+
+    # マレーシア株 (Bursa .KL) — 楽天証券アセアン株式
+    ("1155.KL", "メイバンク (Maybank)", "Malayan Banking Bhd", "MY", "Financials", "めいばんく maybank 1155"),
+    ("1295.KL", "パブリック・バンク (Public Bank)", "Public Bank Bhd", "MY", "Financials", "ぱぶりっくばんく 1295"),
+    ("1023.KL", "CIMBグループ", "CIMB Group Holdings", "MY", "Financials", "しーあいえむびー cimb 1023"),
+    ("5347.KL", "テナガ・ナショナル (Tenaga Nasional)", "Tenaga Nasional Bhd", "MY", "Utilities", "てなが tenaga 5347"),
+    ("5225.KL", "IHHヘルスケア", "IHH Healthcare Bhd", "MY", "Healthcare", "ihh 5225"),
+
+    # インドネシア株 (IDX .JK) — 楽天証券アセアン株式
+    ("BBCA.JK", "バンク・セントラル・アジア (BCA)", "Bank Central Asia", "ID", "Financials", "bca いんどねしあ銀行 bbca"),
+    ("BBRI.JK", "バンク・ラヤット・インドネシア (BRI)", "Bank Rakyat Indonesia", "ID", "Financials", "bri bbri"),
+    ("BMRI.JK", "バンク・マンディリ (Mandiri)", "Bank Mandiri", "ID", "Financials", "まんでぃり mandiri bmri"),
+    ("TLKM.JK", "テルコム・インドネシア (Telkom)", "Telkom Indonesia", "ID", "Communication", "てるこむ telkom tlkm"),
+    ("ASII.JK", "アストラ・インターナショナル", "Astra International", "ID", "Industrials", "あすとら astra asii"),
+    ("ICBP.JK", "インドフードCBP (Indofood)", "Indofood CBP Sukses", "ID", "Consumer Defensive", "いんどふーど indofood icbp"),
+]
+
+CATALOG_BY_SYMBOL: Dict[str, tuple[str, str, str, str, str, str]] = {
+    row[0].upper(): row for row in BUILT_IN_CATALOG
+}
+
+
+def get_catalog_entry(symbol: str) -> Optional[Dict[str, str]]:
+    row = CATALOG_BY_SYMBOL.get(symbol.upper())
+    if not row:
+        return None
+    sym, name_ja, name_en, market, sector, _ = row
+    m = RAKUTEN_MARKETS[market]
+    return {
+        "symbol": sym,
+        "name": name_ja,
+        "name_en": name_en,
+        "market": market,
+        "market_label": m["label"],
+        "rakuten_category": m["rakuten_category"],
+        "flag": m["flag"],
+        "sector": sector,
+    }
+
+
+def normalize_direct_symbol(query: str, market_filter: str = "ALL") -> Optional[str]:
+    """Convert raw user ticker input like '7203', '141A', '0700', 'NVDA' into canonical Yahoo symbol."""
+    q = query.strip().upper()
+    if not q:
+        return None
+
+    # Already has an explicit suffix like .T, .HK, .SI, .BK, .KL, .JK, .SS, .SZ
+    if re.match(r"^[A-Z0-9\-]+\.[A-Z]{1,3}$", q):
+        return q
+
+    # Japanese 4-digit code (or 2024+ TSE alphanumeric 4-char code like 141A, 255A)
+    if re.match(r"^\d{4}$", q):
+        if market_filter == "HK":
+            return f"{q.zfill(4)}.HK"
+        if market_filter == "MY":
+            return f"{q}.KL"
+        return f"{q}.T"
+
+    if re.match(r"^\d{3}[A-Z]$", q) or re.match(r"^\d[A-Z]\d[A-Z]$", q):
+        return f"{q}.T"
+
+    # HK 1-5 digit with leading zeros like 00700 or 0700
+    if market_filter == "HK" and re.match(r"^\d{1,5}$", q):
+        num = q.lstrip("0") or "0"
+        return f"{num.zfill(4)}.HK"
+
+    # US ticker (1-5 letters, optional -B / -A class)
+    if re.match(r"^[A-Z]{1,5}(\-[A-Z])?$", q):
+        if market_filter == "SG":
+            return f"{q}.SI"
+        if market_filter == "TH":
+            return f"{q}.BK"
+        if market_filter == "ID":
+            return f"{q}.JK"
+        return q
+
+    return None
+
+
+def _matches_market_filter(market: str, market_filter: str) -> bool:
+    if not market_filter or market_filter == "ALL":
+        return True
+    if market_filter == "ASEAN":
+        return market in ("SG", "TH", "MY", "ID")
+    if market_filter == "ASIA":
+        return market in ("HK", "SG", "TH", "MY", "ID")
+    return market == market_filter
+
+
+async def search_stocks(query: str, market: str = "ALL", limit: int = 12) -> List[SearchResult]:
+    """Search across built-in JP/US/Asia catalog and Yahoo Finance live search API."""
+    q = query.strip()
+    results: List[SearchResult] = []
+    seen_symbols: set[str] = set()
+
+    # Empty query: return popular featured picks for the chosen market
+    if not q:
+        for sym, name_ja, name_en, m_code, sector, _ in BUILT_IN_CATALOG:
+            if not _matches_market_filter(m_code, market):
+                continue
+            m = RAKUTEN_MARKETS[m_code]
+            results.append(
+                SearchResult(
+                    symbol=sym,
+                    name=name_ja,
+                    name_en=name_en,
+                    market=m_code,
+                    market_label=m["label"],
+                    rakuten_category=m["rakuten_category"],
+                    flag=m["flag"],
+                    sector=sector,
+                    source="catalog",
+                )
+            )
+            if len(results) >= limit:
+                break
+        return results
+
+    q_lower = q.lower()
+    q_upper = q.upper()
+
+    # 1. Search built-in catalog (exact symbol match first, then prefix/substring)
+    scored_catalog: List[tuple[int, tuple[str, str, str, str, str, str]]] = []
+    for row in BUILT_IN_CATALOG:
+        sym, name_ja, name_en, m_code, sector, aliases = row
+        if not _matches_market_filter(m_code, market):
+            continue
+        sym_base = sym.split(".")[0].upper()
+        haystack = f"{sym} {name_ja} {name_en} {aliases} {sector}".lower()
+        score = 0
+        if q_upper == sym.upper() or q_upper == sym_base:
+            score = 100
+        elif sym.upper().startswith(q_upper) or sym_base.startswith(q_upper):
+            score = 85
+        elif q_lower in name_ja.lower() or q_lower in name_en.lower():
+            score = 75
+        elif q_lower in aliases.lower():
+            score = 65
+        elif all(tok in haystack for tok in q_lower.split()):
+            score = 50
+        if score > 0:
+            scored_catalog.append((score, row))
+
+    scored_catalog.sort(key=lambda x: (-x[0], x[1][0]))
+    for _, (sym, name_ja, name_en, m_code, sector, _) in scored_catalog[:limit]:
+        m = RAKUTEN_MARKETS[m_code]
+        seen_symbols.add(sym.upper())
+        results.append(
+            SearchResult(
+                symbol=sym,
+                name=name_ja,
+                name_en=name_en,
+                market=m_code,
+                market_label=m["label"],
+                rakuten_category=m["rakuten_category"],
+                flag=m["flag"],
+                sector=sector,
+                source="catalog",
+            )
+        )
+
+    # 2. Direct ticker candidate if user entered a code not in catalog (e.g., 6752, 141A, MSFT)
+    direct = normalize_direct_symbol(q, market)
+    if direct and direct.upper() not in seen_symbols:
+        m_code = detect_market_from_symbol(direct)
+        if _matches_market_filter(m_code, market):
+            m = RAKUTEN_MARKETS.get(m_code, RAKUTEN_MARKETS["US"])
+            seen_symbols.add(direct.upper())
+            results.append(
+                SearchResult(
+                    symbol=direct,
+                    name=direct,
+                    name_en=direct,
+                    market=m_code,
+                    market_label=m["label"],
+                    rakuten_category=m["rakuten_category"],
+                    flag=m["flag"],
+                    source="direct",
+                )
+            )
+
+    # 3. Live Yahoo Finance Search API (supports arbitrary global & TSE & HK & ASEAN equities)
+    if len(results) < limit:
+        yf_results = await _search_yahoo_finance(q, market, limit=limit)
+        for item in yf_results:
+            if item.symbol.upper() in seen_symbols:
+                continue
+            seen_symbols.add(item.symbol.upper())
+            results.append(item)
+            if len(results) >= limit:
+                break
+
+    return results[:limit]
+
+
+async def _search_yahoo_finance(query: str, market: str = "ALL", limit: int = 10) -> List[SearchResult]:
+    """Query Yahoo Finance autocomplete search endpoint."""
+    url = "https://query2.finance.yahoo.com/v1/finance/search"
+    params = {
+        "q": query,
+        "quotesCount": 15,
+        "newsCount": 0,
+        "enableFuzzyQuery": "true",
+        "lang": "ja-JP",
+        "region": "JP",
+    }
+    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}
+    out: List[SearchResult] = []
+    try:
+        async with httpx.AsyncClient(timeout=5.0, headers=headers) as client:
+            resp = await client.get(url, params=params)
+            if resp.status_code != 200:
+                return out
+            data = resp.json()
+            for q_item in data.get("quotes", []):
+                qtype = (q_item.get("quoteType") or "").upper()
+                if qtype not in ("EQUITY", "ETF"):
+                    continue
+                sym = q_item.get("symbol", "").strip()
+                if not sym:
+                    continue
+                exchange = q_item.get("exchange", "")
+                m_code = detect_market_from_symbol(sym, exchange)
+                # Filter to Rakuten Securities supported markets
+                allowed_suffixes = (".T", ".S", ".F", ".N", ".HK", ".SS", ".SZ", ".SI", ".BK", ".KL", ".JK")
+                if "." in sym and not sym.upper().endswith(allowed_suffixes):
+                    continue
+                if not _matches_market_filter(m_code, market):
+                    continue
+                m = RAKUTEN_MARKETS.get(m_code, RAKUTEN_MARKETS["US"])
+                cat = CATALOG_BY_SYMBOL.get(sym.upper())
+                display_name = cat[1] if cat else (q_item.get("shortname") or q_item.get("longname") or sym)
+                name_en = q_item.get("longname") or q_item.get("shortname") or sym
+                out.append(
+                    SearchResult(
+                        symbol=sym,
+                        name=display_name,
+                        name_en=name_en,
+                        market=m_code,
+                        market_label=m["label"],
+                        rakuten_category=m["rakuten_category"],
+                        flag=m["flag"],
+                        exchange=exchange,
+                        sector=q_item.get("sectorDisp") or q_item.get("sector"),
+                        source="yahoo",
+                    )
+                )
+                if len(out) >= limit:
+                    break
+    except Exception:
+        return out
+    return out
+
+
+async def resolve_query_to_symbol(query: str, market: str = "ALL") -> tuple[str, Optional[Dict[str, Any]]]:
+    """Resolve any company name or ticker code to a canonical Yahoo Finance symbol."""
+    q = query.strip()
+    if not q:
+        raise ValueError("銘柄コードまたは会社名を入力してください。")
+
+    # Exact catalog match first
+    if q.upper() in CATALOG_BY_SYMBOL:
+        entry = get_catalog_entry(q.upper())
+        return q.upper(), entry
+
+    # Direct symbol normalization check
+    direct = normalize_direct_symbol(q, market)
+    if direct:
+        entry = get_catalog_entry(direct)
+        if entry:
+            return direct, entry
+        # If it looks clearly like a ticker code (all ASCII alnum + optional dot/dash)
+        if re.match(r"^[A-Za-z0-9\-\.]+$", q):
+            return direct, None
+
+    # Otherwise search catalog + Yahoo Finance
+    matches = await search_stocks(q, market=market, limit=5)
+    if matches:
+        best = matches[0]
+        entry = get_catalog_entry(best.symbol)
+        return best.symbol, entry or best.model_dump()
+
+    raise ValueError(f"「{q}」に一致する銘柄が見つかりませんでした。銘柄コード（例: 7203.T / NVDA / 0700.HK）でもお試しください。")

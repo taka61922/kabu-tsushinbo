@@ -1,0 +1,1546 @@
+/* ==========================================================================
+   株式通信簿 (Kabu Tsushinbo) — Interactive Frontend Controller & SVG Charts
+   ========================================================================== */
+
+(() => {
+  const state = {
+    marketFilter: "ALL",
+    currentReport: null,
+    settings: null,
+    presets: [],
+    watchlist: [],
+    compareList: [], // up to 4 ReportCardResponse objects
+    searchResults: [],
+    searchFocusIdx: -1,
+    searchDebounce: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  /* ---------------- Formatting Helpers ---------------- */
+
+  function escHtml(str) {
+    if (str == null) return "";
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function fmtPrice(val, csym, currency) {
+    if (val == null || Number.isNaN(Number(val))) return "—";
+    const num = Number(val);
+    const digits = currency === "JPY" || currency === "IDR" || currency === "KRW" ? 0 : 2;
+    return `${csym}${num.toLocaleString("ja-JP", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+  }
+
+  function fmtPct(val, withPlus = true) {
+    if (val == null || Number.isNaN(Number(val))) return "—";
+    const n = Number(val);
+    const sign = withPlus && n > 0 ? "+" : "";
+    return `${sign}${n.toFixed(1)}%`;
+  }
+
+  function fmtLargeVal(val, currency, csym) {
+    if (val == null) return "—";
+    const abs = Math.abs(val);
+    const sign = val < 0 ? "-" : "";
+    if (currency === "JPY") {
+      if (abs >= 1e12) return `${sign}${csym}${(abs / 1e12).toFixed(2)}兆`;
+      if (abs >= 1e8) return `${sign}${csym}${(abs / 1e8).toFixed(0)}億`;
+      return `${sign}${csym}${abs.toLocaleString("ja-JP")}`;
+    }
+    if (abs >= 1e12) return `${sign}${csym}${(abs / 1e12).toFixed(2)}T`;
+    if (abs >= 1e9) return `${sign}${csym}${(abs / 1e9).toFixed(1)}B`;
+    if (abs >= 1e6) return `${sign}${csym}${(abs / 1e6).toFixed(0)}M`;
+    return `${sign}${csym}${abs.toLocaleString("en-US")}`;
+  }
+
+  function starsHtml(rating5) {
+    const n = Math.max(1, Math.min(5, Number(rating5 || 3)));
+    return "★".repeat(n) + "☆".repeat(5 - n);
+  }
+
+  function showStatus(msg, type = "success", autoHideMs = 4500) {
+    const el = $("status-banner");
+    el.className = `status-banner ${type}`;
+    el.innerHTML = `<span>${escHtml(msg)}</span><button class="btn-ghost" type="button" id="close-banner-btn" style="padding:2px 6px;">✕</button>`;
+    el.classList.remove("hidden");
+    $("close-banner-btn")?.addEventListener("click", () => el.classList.add("hidden"));
+    if (autoHideMs > 0) {
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => el.classList.add("hidden"), autoHideMs);
+    }
+  }
+
+  /* ---------------- API Client ---------------- */
+
+  async function apiJson(url, options = {}) {
+    const res = await fetch(url, {
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      ...options,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || `APIエラー (${res.status})`);
+    }
+    return data;
+  }
+
+  /* ---------------- View & Theme Switching ---------------- */
+
+  function switchView(viewName) {
+    document.querySelectorAll(".nav-tab").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.view === viewName);
+    });
+    document.querySelectorAll(".view-pane").forEach((pane) => {
+      const active = pane.id === `view-${viewName}`;
+      pane.classList.toggle("active", active);
+      pane.classList.toggle("hidden", !active);
+    });
+    if (viewName === "scanner") renderWatchlistBar();
+    if (viewName === "compare") renderCompareView();
+  }
+
+  function applyTheme(theme) {
+    const t = theme === "night" ? "night" : "editorial";
+    document.documentElement.setAttribute("data-theme", t);
+    $("theme-icon").textContent = t === "night" ? "☀" : "☾";
+    localStorage.setItem("kabu_theme", t);
+  }
+
+  /* ---------------- Search & Autocomplete ---------------- */
+
+  async function fetchSearchSuggestions(query) {
+    try {
+      const q = encodeURIComponent(query || "");
+      const m = encodeURIComponent(state.marketFilter);
+      const list = await apiJson(`/api/search?q=${q}&market=${m}&limit=10`);
+      state.searchResults = list;
+      state.searchFocusIdx = -1;
+      renderSearchDropdown();
+    } catch (_) {
+      // ignore transient autocomplete error
+    }
+  }
+
+  function renderSearchDropdown() {
+    const dd = $("search-dropdown");
+    if (!state.searchResults.length) {
+      dd.classList.add("hidden");
+      return;
+    }
+    dd.innerHTML = state.searchResults
+      .map((item, idx) => {
+        const focused = idx === state.searchFocusIdx ? "focused" : "";
+        return `
+          <div class="search-option ${focused}" role="option" data-idx="${idx}" data-symbol="${escHtml(item.symbol)}">
+            <div class="search-opt-left">
+              <span>${escHtml(item.flag)}</span>
+              <span class="search-opt-sym">${escHtml(item.symbol)}</span>
+              <div>
+                <div class="search-opt-name">${escHtml(item.name)}</div>
+                ${item.name_en && item.name_en !== item.name ? `<div class="search-opt-sub">${escHtml(item.name_en)}</div>` : ""}
+              </div>
+            </div>
+            <span class="search-opt-tag">${escHtml(item.rakuten_category)}${item.sector ? ` · ${escHtml(item.sector)}` : ""}</span>
+          </div>
+        `;
+      })
+      .join("");
+    dd.classList.remove("hidden");
+
+    dd.querySelectorAll(".search-option").forEach((el) => {
+      el.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        const sym = el.dataset.symbol;
+        $("stock-search-input").value = sym;
+        dd.classList.add("hidden");
+        loadStockReport(sym);
+      });
+    });
+  }
+
+  /* ---------------- Load Report Card ---------------- */
+
+  async function loadStockReport(query, forceRefresh = false) {
+    const q = (query || "").trim();
+    if (!q) return;
+    switchView("report");
+    $("search-dropdown").classList.add("hidden");
+    $("report-empty").classList.add("hidden");
+    $("report-content").classList.add("hidden");
+    $("report-loading").classList.remove("hidden");
+    $("loading-title").textContent = `「${q}」の株式情報・財務諸表・過去3年月次データを分析中...`;
+    $("stock-search-submit").disabled = true;
+
+    try {
+      const url = `/api/report/${encodeURIComponent(q)}?market=${encodeURIComponent(state.marketFilter)}&refresh=${forceRefresh ? "true" : "false"}`;
+      const report = await apiJson(url);
+      state.currentReport = report;
+      $("stock-search-input").value = report.symbol;
+      renderReportCard(report);
+      $("report-content").classList.remove("hidden");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (err) {
+      showStatus(err.message || "銘柄の分析に失敗しました", "error", 7000);
+      if (state.currentReport) {
+        $("report-content").classList.remove("hidden");
+      } else {
+        $("report-empty").classList.remove("hidden");
+      }
+    } finally {
+      $("report-loading").classList.add("hidden");
+      $("stock-search-submit").disabled = false;
+    }
+  }
+
+  /* ---------------- SVG Chart Builders ---------------- */
+
+  function buildRadarSvg(pillars) {
+    const cx = 180;
+    const cy = 122;
+    const rMax = 72;
+    // Order: top=業績, right=財務, bottom=株価指標, left=開示・ニュース
+    const angles = [-Math.PI / 2, 0, Math.PI / 2, Math.PI];
+    const shortLabels = ["① 業績", "② 財務", "③ 株価指標", "④ 開示変化"];
+
+    const pt = (angle, ratio) => [cx + Math.cos(angle) * rMax * ratio, cy + Math.sin(angle) * rMax * ratio];
+
+    const rings = [0.25, 0.5, 0.75, 1.0]
+      .map((lvl) => {
+        const coords = angles.map((a) => pt(a, lvl).map((n) => n.toFixed(1)).join(",")).join(" ");
+        return `<polygon points="${coords}" fill="none" stroke="var(--border-strong)" stroke-width="${lvl === 1 ? 1.2 : 0.8}" stroke-dasharray="${lvl < 1 ? "3,3" : ""}" />`;
+      })
+      .join("");
+
+    const axes = angles
+      .map((a) => {
+        const [x, y] = pt(a, 1.0);
+        return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--border-strong)" stroke-width="0.9" />`;
+      })
+      .join("");
+
+    const dataPts = pillars.map((p, idx) => pt(angles[idx], Math.max(0.08, p.score / 100)));
+    const polyPoints = dataPts.map((p) => p.map((n) => n.toFixed(1)).join(",")).join(" ");
+
+    const dots = dataPts
+      .map(
+        ([x, y], idx) =>
+          `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5" fill="var(--accent-indigo)" stroke="var(--bg-surface)" stroke-width="1.5"><title>${shortLabels[idx]}: ${pillars[idx].score}点 (${pillars[idx].grade})</title></circle>`
+      )
+      .join("");
+
+    const labelOffsets = [
+      [cx, cy - rMax - 14, "middle"],
+      [cx + rMax + 12, cy + 4, "start"],
+      [cx, cy + rMax + 22, "middle"],
+      [cx - rMax - 12, cy + 4, "end"],
+    ];
+
+    const labels = pillars
+      .map((p, idx) => {
+        const [lx, ly, anchor] = labelOffsets[idx];
+        return `<text x="${lx}" y="${ly}" text-anchor="${anchor}" fill="var(--ink)" font-size="11.5" font-weight="700">${shortLabels[idx]} <tspan fill="var(--accent-indigo)" font-family="var(--font-mono)">${Math.round(p.score)}</tspan></text>`;
+      })
+      .join("");
+
+    return `
+      <svg viewBox="0 0 360 246" width="100%" style="max-width:340px;height:auto;" role="img" aria-label="4軸通信簿レーダーチャート">
+        ${rings}
+        ${axes}
+        <polygon points="${polyPoints}" fill="var(--accent-indigo)" fill-opacity="0.18" stroke="var(--accent-indigo)" stroke-width="2.2" />
+        ${dots}
+        ${labels}
+      </svg>
+    `;
+  }
+
+  function buildPriceZoneSvg(val) {
+    const z = val.price_zones || {};
+    const cur = val.current_price;
+    const nums = [cur, z.strong_buy, z.target_buy, z.fair_value, z.sell_target, z.low_52w, z.high_52w].filter(
+      (n) => typeof n === "number" && n > 0
+    );
+    if (nums.length < 2) return "";
+    const minP = Math.min(...nums) * 0.94;
+    const maxP = Math.max(...nums) * 1.06;
+    const span = Math.max(maxP - minP, 1e-6);
+    const W = 760;
+    const padL = 24;
+    const padR = 24;
+    const usable = W - padL - padR;
+    const xOf = (p) => padL + ((p - minP) / span) * usable;
+
+    const sbX = z.strong_buy ? xOf(z.strong_buy) : padL;
+    const tbX = z.target_buy ? xOf(z.target_buy) : sbX;
+    const fvX = z.fair_value ? xOf(z.fair_value) : tbX;
+    const stX = z.sell_target ? xOf(z.sell_target) : W - padR;
+    const curX = xOf(cur);
+
+    const markers = [
+      { label: "強気買い", val: z.strong_buy, color: "#157a4c", yOff: 68 },
+      { label: "買い目安", val: z.target_buy, color: "#2b9360", yOff: 84 },
+      { label: "適正株価", val: z.fair_value, color: "#1d4e89", yOff: 68 },
+      { label: "利確警戒", val: z.sell_target, color: "#c2362b", yOff: 84 },
+    ]
+      .filter((m) => m.val != null)
+      .map((m) => {
+        const mx = xOf(m.val);
+        return `
+          <line x1="${mx.toFixed(1)}" y1="36" x2="${mx.toFixed(1)}" y2="56" stroke="${m.color}" stroke-width="2" />
+          <text x="${mx.toFixed(1)}" y="${m.yOff}" text-anchor="middle" fill="${m.color}" font-size="10.5" font-weight="700">${m.label} ${fmtPrice(m.val, val.currency_symbol, val.currency)}</text>
+        `;
+      })
+      .join("");
+
+    return `
+      <svg viewBox="0 0 ${W} 96" width="100%" style="height:auto;display:block;" role="img" aria-label="適正株価と現在価格の位置ゲージ">
+        <!-- Base Track -->
+        <rect x="${padL}" y="40" width="${usable}" height="12" rx="6" fill="var(--border)" />
+        <!-- Strong Buy Zone -->
+        <rect x="${padL}" y="40" width="${Math.max(0, sbX - padL).toFixed(1)}" height="12" rx="6" fill="#157a4c" opacity="0.85" />
+        <!-- Buy Zone -->
+        <rect x="${sbX.toFixed(1)}" y="40" width="${Math.max(0, tbX - sbX).toFixed(1)}" height="12" fill="#32a86f" opacity="0.72" />
+        <!-- Fair Zone -->
+        <rect x="${tbX.toFixed(1)}" y="40" width="${Math.max(0, fvX - tbX).toFixed(1)}" height="12" fill="#e6a23c" opacity="0.58" />
+        <!-- High / Overvalued Zone -->
+        <rect x="${fvX.toFixed(1)}" y="40" width="${Math.max(0, W - padR - fvX).toFixed(1)}" height="12" rx="6" fill="#c2362b" opacity="0.5" />
+        ${markers}
+        <!-- Current Price Marker -->
+        <polygon points="${curX.toFixed(1)},36 ${(curX - 7).toFixed(1)},24 ${(curX + 7).toFixed(1)},24" fill="var(--ink)" />
+        <rect x="${Math.max(padL, Math.min(W - padR - 116, curX - 58)).toFixed(1)}" y="3" width="116" height="20" rx="4" fill="var(--ink)" />
+        <text x="${Math.max(padL + 58, Math.min(W - padR - 58, curX)).toFixed(1)}" y="17" text-anchor="middle" fill="var(--bg-surface)" font-size="11" font-weight="700" font-family="var(--font-mono)">現在 ${fmtPrice(cur, val.currency_symbol, val.currency)}</text>
+      </svg>
+    `;
+  }
+
+  function buildSeasonalityOverlaySvg(season) {
+    const stats = season.monthly_stats || [];
+    const years = season.analyzed_years || [];
+    if (!stats.length || !years.length) return "";
+
+    const matchedSet = new Set(season.best_pair ? [season.best_pair.year_a, season.best_pair.year_b] : []);
+    const buyMonths = new Set(season.recommended_buy_months || []);
+    const sellMonths = new Set(season.recommended_sell_months || []);
+
+    const allVals = [];
+    stats.forEach((ms) => {
+      years.forEach((yr) => {
+        const v = ms.yearly_levels?.[String(yr)];
+        if (typeof v === "number") allVals.push(v);
+      });
+    });
+    if (!allVals.length) return "";
+
+    const minV = Math.min(92, Math.min(...allVals) - 2);
+    const maxV = Math.max(108, Math.max(...allVals) + 2);
+    const span = Math.max(maxV - minV, 1);
+
+    const W = 760;
+    const H = 230;
+    const padL = 44;
+    const padR = 20;
+    const padT = 18;
+    const padB = 34;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const xOf = (m) => padL + ((m - 1) / 11) * plotW;
+    const yOf = (v) => padT + ((maxV - v) / span) * plotH;
+    const colW = plotW / 11;
+
+    // Shaded buy/sell month bands
+    const bands = stats
+      .map((ms) => {
+        const cx = xOf(ms.month);
+        const bx = Math.max(padL, cx - colW * 0.42);
+        const bw = Math.min(W - padR - bx, colW * 0.84);
+        if (buyMonths.has(ms.month)) {
+          return `<rect x="${bx.toFixed(1)}" y="${padT}" width="${bw.toFixed(1)}" height="${plotH}" fill="#157a4c" opacity="0.14" rx="4" />`;
+        }
+        if (sellMonths.has(ms.month)) {
+          return `<rect x="${bx.toFixed(1)}" y="${padT}" width="${bw.toFixed(1)}" height="${plotH}" fill="#b4690e" opacity="0.11" rx="4" />`;
+        }
+        return "";
+      })
+      .join("");
+
+    // Horizontal baseline at 100 (annual average)
+    const y100 = yOf(100);
+    const grid = `
+      <line x1="${padL}" y1="${y100.toFixed(1)}" x2="${W - padR}" y2="${y100.toFixed(1)}" stroke="var(--border-strong)" stroke-width="1" stroke-dasharray="4,4" />
+      <text x="${padL - 6}" y="${(y100 + 4).toFixed(1)}" text-anchor="end" fill="var(--ink-muted)" font-size="10" font-family="var(--font-mono)">100</text>
+      <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" fill="var(--ink-muted)" font-size="10" font-family="var(--font-mono)">${Math.round(maxV)}</text>
+      <text x="${padL - 6}" y="${H - padB}" text-anchor="end" fill="var(--ink-muted)" font-size="10" font-family="var(--font-mono)">${Math.round(minV)}</text>
+    `;
+
+    const palette = ["#1d4e89", "#c2362b", "#157a4c"];
+    const lines = years
+      .map((yr, idx) => {
+        const isMatched = matchedSet.has(yr);
+        const color = palette[idx % palette.length];
+        const pts = [];
+        stats.forEach((ms) => {
+          const v = ms.yearly_levels?.[String(yr)];
+          if (typeof v === "number") {
+            pts.push([xOf(ms.month), yOf(v), ms.month, v, ms.yearly_returns?.[String(yr)]]);
+          }
+        });
+        if (pts.length < 2) return "";
+        const d = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+        const circles = pts
+          .map(
+            (p) =>
+              `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${isMatched ? 3.8 : 2.6}" fill="${color}" opacity="${isMatched ? 1 : 0.6}"><title>${yr}年${p[2]}月: 季節指数 ${p[3].toFixed(1)} (月次騰落 ${p[4] != null ? fmtPct(p[4]) : "—"})</title></circle>`
+          )
+          .join("");
+        return `
+          <path d="${d}" fill="none" stroke="${color}" stroke-width="${isMatched ? 2.6 : 1.5}" stroke-dasharray="${isMatched ? "" : "5,4"}" opacity="${isMatched ? 0.95 : 0.55}" />
+          ${circles}
+        `;
+      })
+      .join("");
+
+    const xLabels = stats
+      .map((ms) => {
+        const x = xOf(ms.month);
+        const isBuy = buyMonths.has(ms.month);
+        const isSell = sellMonths.has(ms.month);
+        const fill = isBuy ? "var(--accent-jade)" : isSell ? "var(--accent-amber)" : "var(--ink-secondary)";
+        return `<text x="${x.toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="${fill}" font-size="11" font-weight="${isBuy || isSell ? 700 : 500}">${ms.month}月</text>`;
+      })
+      .join("");
+
+    const legend = years
+      .map((yr, idx) => {
+        const color = palette[idx % palette.length];
+        const isMatched = matchedSet.has(yr);
+        return `<span class="legend-item"><span class="legend-swatch" style="background:${color};${isMatched ? "" : "opacity:0.5;border-top:2px dashed " + color}"></span>${yr}年${isMatched && season.has_2yr_pattern ? "（類似ペア）" : ""}</span>`;
+      })
+      .join("");
+
+    return `
+      <div class="chart-legend">
+        ${legend}
+        ${season.has_2yr_pattern ? `<span class="legend-item"><span class="legend-swatch" style="background:#157a4c;height:10px;opacity:0.35;"></span>買い時予測月</span>` : ""}
+        ${season.has_2yr_pattern ? `<span class="legend-item"><span class="legend-swatch" style="background:#b4690e;height:10px;opacity:0.3;"></span>利確目安月</span>` : ""}
+      </div>
+      <svg viewBox="0 0 ${W} ${H}" width="100%" style="height:auto;display:block;" role="img" aria-label="過去3年間の月次季節カーブ重ね合わせチャート">
+        ${bands}
+        ${grid}
+        ${lines}
+        ${xLabels}
+      </svg>
+    `;
+  }
+
+  function buildPriceHistorySvg(report) {
+    const pts = report.price_history_3y || [];
+    if (pts.length < 3) return "";
+    const val = report.valuation;
+    const closes = pts.map((p) => p.close);
+    const refNums = [...closes];
+    if (val.fair_value) refNums.push(val.fair_value);
+    if (val.target_buy_price) refNums.push(val.target_buy_price);
+
+    const minP = Math.min(...refNums) * 0.94;
+    const maxP = Math.max(...refNums) * 1.05;
+    const span = Math.max(maxP - minP, 1e-6);
+
+    const W = 780;
+    const H = 220;
+    const padL = 66;
+    const padR = 158;
+    const padT = 18;
+    const padB = 30;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const xOf = (i) => padL + (i / (pts.length - 1)) * plotW;
+    const yOf = (v) => padT + ((maxP - v) / span) * plotH;
+
+    const pathD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(i).toFixed(1)},${yOf(p.close).toFixed(1)}`).join(" ");
+    const areaD = `${pathD} L${xOf(pts.length - 1).toFixed(1)},${H - padB} L${padL},${H - padB} Z`;
+
+    const refLine = (price, label, color, yShift = 0) => {
+      if (!price || price < minP || price > maxP) return "";
+      const y = yOf(price);
+      const labelY = Math.max(padT + 10, Math.min(H - padB - 4, y + yShift));
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${color}" stroke-width="1.4" stroke-dasharray="5,4" />
+        <rect x="${W - padR + 6}" y="${(labelY - 10).toFixed(1)}" width="${padR - 10}" height="20" rx="4" fill="var(--bg-surface)" stroke="${color}" stroke-width="1" />
+        <text x="${W - padR + 12}" y="${(labelY + 3.5).toFixed(1)}" text-anchor="start" fill="${color}" font-size="10" font-weight="700">${label} ${fmtPrice(price, report.currency_symbol, report.currency)}</text>
+      `;
+    };
+
+    // Prevent vertical overlap if fair_value and target_buy_price are close
+    let buyShift = 0;
+    if (val.fair_value && val.target_buy_price) {
+      const diffY = Math.abs(yOf(val.target_buy_price) - yOf(val.fair_value));
+      if (diffY < 22) buyShift = 18;
+    }
+
+    const tickIdxs = [0, Math.floor(pts.length / 3), Math.floor((pts.length * 2) / 3), pts.length - 1];
+    const xTicks = tickIdxs
+      .map((i) => `<text x="${xOf(i).toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--ink-muted)" font-size="10.5" font-family="var(--font-mono)">${pts[i].date.slice(0, 7)}</text>`)
+      .join("");
+
+    const yTicks = [maxP, (maxP + minP) / 2, minP]
+      .map(
+        (v) =>
+          `<text x="${padL - 8}" y="${(yOf(v) + 4).toFixed(1)}" text-anchor="end" fill="var(--ink-muted)" font-size="10" font-family="var(--font-mono)">${fmtPrice(v, report.currency_symbol, report.currency)}</text>`
+      )
+      .join("");
+
+    return `
+      <svg viewBox="0 0 ${W} ${H}" width="100%" style="height:auto;display:block;" role="img" aria-label="過去3年間の月次株価推移と適正買値ライン">
+        <defs>
+          <linearGradient id="priceAreaGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--accent-indigo)" stop-opacity="0.22" />
+            <stop offset="100%" stop-color="var(--accent-indigo)" stop-opacity="0.01" />
+          </linearGradient>
+        </defs>
+        ${yTicks}
+        <path d="${areaD}" fill="url(#priceAreaGrad)" />
+        <path d="${pathD}" fill="none" stroke="var(--accent-indigo)" stroke-width="2.2" />
+        ${refLine(val.fair_value, "適正", "#1d4e89", 0)}
+        ${refLine(val.target_buy_price, "買目安", "#157a4c", buyShift)}
+        ${xTicks}
+      </svg>
+    `;
+  }
+
+  function buildAnnualTrendsSvg(trends, currency, csym) {
+    const valid = (trends || []).filter((t) => t.revenue != null || t.operating_income != null);
+    if (valid.length < 2) return "";
+    const maxRev = Math.max(...valid.map((t) => Math.max(t.revenue || 0, t.operating_income || 0)), 1);
+    const W = 480;
+    const H = 135;
+    const padB = 24;
+    const padT = 18;
+    const plotH = H - padB - padT;
+    const groupW = (W - 30) / valid.length;
+
+    const bars = valid
+      .map((t, i) => {
+        const gx = 15 + i * groupW;
+        const bw = Math.min(28, groupW * 0.34);
+        const revH = Math.max(2, ((Math.max(0, t.revenue || 0)) / maxRev) * plotH);
+        const opH = Math.max(2, ((Math.max(0, t.operating_income || 0)) / maxRev) * plotH);
+        const yRev = padT + plotH - revH;
+        const yOp = padT + plotH - opH;
+        const xRev = gx + groupW * 0.5 - bw - 2;
+        const xOp = gx + groupW * 0.5 + 2;
+        return `
+          <rect x="${xRev.toFixed(1)}" y="${yRev.toFixed(1)}" width="${bw.toFixed(1)}" height="${revH.toFixed(1)}" rx="3" fill="var(--accent-indigo)" opacity="0.78"><title>${t.year}年 売上高: ${fmtLargeVal(t.revenue, currency, csym)}</title></rect>
+          <rect x="${xOp.toFixed(1)}" y="${yOp.toFixed(1)}" width="${bw.toFixed(1)}" height="${opH.toFixed(1)}" rx="3" fill="var(--accent-jade)" opacity="0.88"><title>${t.year}年 営業利益: ${fmtLargeVal(t.operating_income, currency, csym)}${t.operating_margin_pct != null ? ` (${t.operating_margin_pct}%)` : ""}</title></rect>
+          <text x="${(gx + groupW * 0.5).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-mono)">${escHtml(t.year)}</text>
+        `;
+      })
+      .join("");
+
+    return `
+      <div style="margin-top:8px;">
+        <div class="chart-legend" style="margin-bottom:4px;">
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--accent-indigo);height:8px;"></span>売上高</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--accent-jade);height:8px;"></span>営業利益</span>
+        </div>
+        <svg viewBox="0 0 ${W} ${H}" width="100%" style="height:auto;display:block;background:var(--bg-muted);border-radius:6px;border:1px solid var(--border);">${bars}</svg>
+      </div>
+    `;
+  }
+
+  /* ---------------- Render Full Stock Report Card ---------------- */
+
+  function renderReportCard(r) {
+    const inWatchlist = state.watchlist.some((w) => w.symbol.toUpperCase() === r.symbol.toUpperCase());
+    const inCompare = state.compareList.some((c) => c.symbol.toUpperCase() === r.symbol.toUpperCase());
+    const chgClass = r.change_pct == null ? "" : r.change_pct >= 0 ? "up" : "down";
+    const v = r.valuation;
+    const s = r.seasonality;
+
+    const categoryLabels = {
+      disclosure: "適時・法定開示",
+      earnings: "決算・業績",
+      dividend: "配当・還元",
+      catalyst: "材料・変化",
+      news: "ニュース",
+    };
+    const sentLabels = { positive: "好材料", negative: "懸念", neutral: "中立" };
+
+    $("report-content").innerHTML = `
+      <!-- A. Masthead & Overall Report Card -->
+      <section class="panel-card report-masthead">
+        <div class="company-head-row">
+          <div>
+            <div class="company-badges">
+              <span class="badge-market">${escHtml(r.flag)} ${escHtml(r.rakuten_category)} / ${escHtml(r.market_label)}</span>
+              <span class="badge-ticker">${escHtml(r.symbol)}</span>
+              ${r.sector ? `<span class="badge-sector">${escHtml(r.sector)}${r.industry ? ` · ${escHtml(r.industry)}` : ""}</span>` : ""}
+            </div>
+            <h2 class="company-name-main">${escHtml(r.name)}</h2>
+            ${r.name_en && r.name_en !== r.name ? `<div class="company-name-sub">${escHtml(r.name_en)}</div>` : ""}
+          </div>
+          <div class="price-block">
+            <div class="price-current">${fmtPrice(r.current_price, r.currency_symbol, r.currency)}</div>
+            <div class="price-change ${chgClass}">${r.change_pct != null ? `前日比 ${fmtPct(r.change_pct)}` : ""}</div>
+            <div class="price-meta">時価総額 ${escHtml(r.market_cap_formatted)} · 通貨 ${escHtml(r.currency)}</div>
+          </div>
+        </div>
+
+        <div class="company-toolbar">
+          <div class="data-sources-tags">
+            <span>情報ソース:</span>
+            ${r.data_sources_used.map((src) => `<span class="source-pill">${escHtml(src)}</span>`).join("")}
+            <span class="mono">(${escHtml(r.generated_at)})</span>
+          </div>
+          <div class="panel-actions">
+            <button id="btn-toggle-watchlist" class="btn-outline ${inWatchlist ? "active-toggle" : ""}" type="button">
+              ${inWatchlist ? "★ ウォッチリスト済" : "☆ ウォッチリスト追加"}
+            </button>
+            <button id="btn-toggle-compare" class="btn-outline ${inCompare ? "active-toggle" : ""}" type="button">
+              ${inCompare ? "✓ 比較に追加済" : "＋ 比較に追加"}
+            </button>
+            <button id="btn-refresh-report" class="btn-outline" type="button">↻ 最新取得</button>
+            <button id="btn-export-md" class="btn-outline" type="button">↓ MD保存</button>
+            <button id="btn-print-report" class="btn-outline" type="button">⎙ 印刷/PDF</button>
+          </div>
+        </div>
+
+        <div class="grade-hero-grid">
+          <div>
+            <div class="grade-left-top">
+              <div class="hanko-seal grade-${escHtml(r.overall_grade)}" aria-label="総合評価 ${escHtml(r.overall_grade)}">
+                <span class="hanko-letter">${escHtml(r.overall_grade)}</span>
+                <span class="hanko-sub">総合判定</span>
+              </div>
+              <div class="overall-score-meta">
+                <div class="overall-score-line">
+                  <span class="overall-num">${r.overall_score.toFixed(1)}<span style="font-size:0.95rem;color:var(--ink-muted);"> / 100点</span></span>
+                  <span class="rating-5-badge">通信簿評定 ${r.overall_rating_5} / 5 (${starsHtml(r.overall_rating_5)})</span>
+                </div>
+                <div style="font-size:0.82rem;color:var(--ink-muted);">4軸加重評価（右の「詳細設定」から配点ウェイト調整可能）</div>
+              </div>
+            </div>
+
+            <div class="teacher-box">
+              <span class="teacher-label">■ 総合所見（通信簿コメント）</span>
+              ${escHtml(r.teacher_comment)}
+            </div>
+
+            <div class="pillar-mini-strip">
+              ${r.pillars
+                .map(
+                  (p) => `
+                  <div class="pillar-mini-cell" data-scroll-pillar="${p.id}">
+                    <div class="pillar-mini-title">${escHtml(p.title)}</div>
+                    <div class="pillar-mini-row">
+                      <span class="pillar-mini-grade grade-text-${escHtml(p.grade)}">${escHtml(p.grade)}</span>
+                      <span class="pillar-mini-score">${p.score.toFixed(0)}点 · 評定${p.rating_5}</span>
+                    </div>
+                  </div>
+                `
+                )
+                .join("")}
+            </div>
+          </div>
+
+          <div class="radar-wrap">
+            ${buildRadarSvg(r.pillars)}
+          </div>
+        </div>
+
+        <div class="strengths-risks-grid">
+          <div class="sr-box good">
+            <h3>▲ この企業の強み・注目ポイント</h3>
+            <ul>${r.strengths.map((x) => `<li>${escHtml(x)}</li>`).join("")}</ul>
+          </div>
+          <div class="sr-box risk">
+            <h3>▼ 注意点・リスクチェック</h3>
+            <ul>${r.risks.map((x) => `<li>${escHtml(x)}</li>`).join("")}</ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- B. Buy Verdict & Target Buy Price -->
+      <section class="panel-card" id="section-valuation">
+        <div class="panel-head-row">
+          <div>
+            <span class="section-kicker">VALUATION & ENTRY TARGET</span>
+            <h2 class="section-title">買い判定 ＆ 適正買値（現在が買いか・いくらなら買いか）</h2>
+            <p class="section-sub">最大6つの理論価格モデルを統合し、安全域マージン ${v.margin_of_safety_pct.toFixed(0)}% を差し引いた買い目安価格を算出しています。</p>
+          </div>
+        </div>
+
+        <div class="verdict-banner verdict-${escHtml(v.verdict_code)}">
+          <div>
+            <span class="verdict-tag">${escHtml(v.verdict_label)}</span>
+            <h3 class="verdict-headline">${escHtml(v.action_headline)}</h3>
+            <p class="verdict-detail">${escHtml(v.action_detail)}</p>
+          </div>
+        </div>
+
+        <div class="price-kpi-grid">
+          <div class="price-kpi-card">
+            <div class="price-kpi-label">現在株価</div>
+            <div class="price-kpi-val">${fmtPrice(v.current_price, v.currency_symbol, v.currency)}</div>
+            <div class="price-kpi-sub">${v.technical_context?.rsi_14 != null ? `RSI(14): ${v.technical_context.rsi_14}` : "最新市場価格"}</div>
+          </div>
+          <div class="price-kpi-card">
+            <div class="price-kpi-label">推計適正株価 (Fair Value)</div>
+            <div class="price-kpi-val">${fmtPrice(v.fair_value, v.currency_symbol, v.currency)}</div>
+            <div class="price-kpi-sub">${v.upside_to_fair_pct != null ? `現在比乖離 ${fmtPct(v.upside_to_fair_pct)}` : "複数モデル統合"}</div>
+          </div>
+          <div class="price-kpi-card emphasis">
+            <div class="price-kpi-label">買い目安価格（安全域 -${v.margin_of_safety_pct.toFixed(0)}%）</div>
+            <div class="price-kpi-val" style="color:var(--accent-jade);">${fmtPrice(v.target_buy_price, v.currency_symbol, v.currency)}</div>
+            <div class="price-kpi-sub">${v.gap_to_buy_pct != null ? (v.gap_to_buy_pct >= 0 ? `目安より ${v.gap_to_buy_pct.toFixed(1)}% お得` : `あと ${Math.abs(v.gap_to_buy_pct).toFixed(1)}% 下落で到達`) : ""}</div>
+          </div>
+          <div class="price-kpi-card">
+            <div class="price-kpi-label">強気買いライン（深い押し目）</div>
+            <div class="price-kpi-val">${fmtPrice(v.strong_buy_price, v.currency_symbol, v.currency)}</div>
+            <div class="price-kpi-sub">利確警戒: ${fmtPrice(v.sell_target_price, v.currency_symbol, v.currency)}</div>
+          </div>
+        </div>
+
+        <div class="zone-gauge-wrap">
+          <div class="zone-gauge-title">価格帯ポジションマップ（強気買い → 買い目安 → 適正株価 → 利確警戒）</div>
+          ${buildPriceZoneSvg(v)}
+        </div>
+
+        <div style="overflow-x:auto;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>算出モデル</th>
+                <th>算出根拠・計算式</th>
+                <th class="num">推計適正価格</th>
+                <th class="num">買い目安（安全域込）</th>
+                <th>備考</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${v.models
+                .map(
+                  (m) => `
+                  <tr class="${m.available ? "" : "row-disabled"}">
+                    <td><strong>${escHtml(m.name)}</strong></td>
+                    <td class="mono" style="font-size:0.78rem;">${escHtml(m.formula)}</td>
+                    <td class="num">${m.available ? fmtPrice(m.fair_price, v.currency_symbol, v.currency) : "対象外"}</td>
+                    <td class="num" style="color:var(--accent-jade);font-weight:700;">${m.available ? fmtPrice(m.buy_price, v.currency_symbol, v.currency) : "—"}</td>
+                    <td style="font-size:0.78rem;color:var(--ink-muted);">${escHtml(m.note)}</td>
+                  </tr>
+                `
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- C. 3-Year Monthly Seasonality & Buy Month Prediction -->
+      <section class="panel-card" id="section-seasonality">
+        <div class="panel-head-row">
+          <div>
+            <span class="section-kicker">3-YEAR MONTHLY CYCLE PREDICTOR</span>
+            <h2 class="section-title">過去3年の月次周期性 ＆ 買いの時期（何月か）予測</h2>
+            <p class="section-sub">過去3年間（${s.analyzed_years.join("年・")}年）の月ごとの上がり下がりをペア比較し、2年間で類似の動きが確認できた企業について買い時月を予測します。</p>
+          </div>
+        </div>
+
+        <div class="season-hero-grid">
+          <div class="season-summary-box ${s.has_2yr_pattern ? "detected" : ""}">
+            <span class="season-badge ${escHtml(s.pattern_strength)}">${escHtml(s.pattern_label)}</span>
+            <h3 class="verdict-headline" style="margin-bottom:6px;">${escHtml(s.prediction_headline)}</h3>
+            <p class="verdict-detail">${escHtml(s.prediction_detail)}</p>
+          </div>
+
+          <div class="season-month-cards">
+            <div class="month-call-card ${s.has_2yr_pattern ? "buy" : ""}">
+              <span class="month-call-label">予測「買いの時期」</span>
+              <div class="month-call-big" style="${s.has_2yr_pattern ? "color:var(--accent-jade);" : "color:var(--ink-muted);"}">
+                ${s.has_2yr_pattern && s.primary_buy_month ? `${s.primary_buy_month}月` : "周期なし"}
+              </div>
+              <div class="month-call-sub">
+                ${
+                  s.has_2yr_pattern
+                    ? `${s.recommended_buy_months.length > 1 ? `第2候補: ${s.recommended_buy_months[1]}月 / ` : ""}${
+                        s.is_currently_buy_season ? "今月が買いシーズン！" : `次回まで約${s.months_until_next_buy}ヶ月`
+                      }`
+                    : "割安価格を優先判断"
+                }
+              </div>
+            </div>
+            <div class="month-call-card ${s.has_2yr_pattern ? "sell" : ""}">
+              <span class="month-call-label">高値・利確目安月</span>
+              <div class="month-call-big" style="${s.has_2yr_pattern ? "color:var(--accent-amber);" : "color:var(--ink-muted);"}">
+                ${s.has_2yr_pattern && s.primary_sell_month ? `${s.primary_sell_month}月` : "—"}
+              </div>
+              <div class="month-call-sub">
+                ${s.best_pair ? `最類似ペア: ${s.best_pair.year_a}年×${s.best_pair.year_b}年 (r=${s.best_pair.combined_corr?.toFixed(2) ?? "—"})` : "データ不足"}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        ${
+          s.all_pairs.length
+            ? `
+            <div class="pair-pills-grid">
+              ${s.all_pairs
+                .map(
+                  (p) => `
+                  <div class="pair-card ${p.is_similar ? "matched" : ""}">
+                    <div class="pair-card-head">
+                      <span>${p.year_a}年 × ${p.year_b}年</span>
+                      <span class="sent-pill ${p.is_similar ? "sent-positive" : "sent-neutral"}">${p.is_similar ? "類似周期一致 ✓" : "基準未満"}</span>
+                    </div>
+                    <div class="pair-card-stats">
+                      <span>統合相関 r=${p.combined_corr != null ? p.combined_corr.toFixed(2) : "—"}</span>
+                      <span>方向一致 ${p.matched_months}/${p.compared_months}ヶ月 (${p.direction_match_pct ?? 0}%)</span>
+                    </div>
+                  </div>
+                `
+                )
+                .join("")}
+            </div>
+          `
+            : ""
+        }
+
+        ${
+          s.has_sufficient_data
+            ? `
+            <div class="chart-box">
+              <div class="zone-gauge-title">過去3年間の年内季節波カーブ重ね合わせ（年平均=100、トレンド除去後の上がり下がり比較）</div>
+              ${buildSeasonalityOverlaySvg(s)}
+            </div>
+
+            <div class="zone-gauge-title">1月〜12月 月別パフォーマンス・ヒートマップ</div>
+            <div class="heatmap-grid">
+              ${s.monthly_stats
+                .map((ms) => {
+                  const isBuy = s.has_2yr_pattern && s.recommended_buy_months.includes(ms.month);
+                  const isSell = s.has_2yr_pattern && s.recommended_sell_months.includes(ms.month);
+                  const retVal = ms.matched_pair_avg_return_pct ?? ms.avg_return_pct;
+                  const retClass = retVal == null ? "" : retVal >= 0 ? "pos" : "neg";
+                  return `
+                    <div class="heat-cell ${isBuy ? "is-buy-month" : isSell ? "is-sell-month" : ""}">
+                      <div class="heat-top">
+                        <span>${ms.month}月</span>
+                        ${isBuy ? `<span class="heat-tag buy">買い候補</span>` : isSell ? `<span class="heat-tag sell">高値圏</span>` : ""}
+                      </div>
+                      <div class="heat-ret ${retClass}">${fmtPct(retVal)}</div>
+                      <div class="heat-sub">勝率 ${ms.win_rate_pct != null ? `${ms.win_rate_pct}%` : "—"}</div>
+                      <div class="heat-sub">翌2ヶ月 ${fmtPct(ms.forward_2m_return_pct)}</div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+          `
+            : ""
+        }
+      </section>
+
+      <!-- D. 4-Pillar Detailed Breakdown -->
+      <section aria-label="4軸通信簿詳細">
+        <div class="pillars-grid">
+          ${r.pillars
+            .map(
+              (p) => `
+              <div class="pillar-card" id="pillar-${p.id}">
+                <div class="pillar-card-head">
+                  <div>
+                    <h3 class="pillar-title">${escHtml(p.title)}</h3>
+                    <div class="pillar-subtitle">${escHtml(p.subtitle)}</div>
+                  </div>
+                  <div class="pillar-grade-pill">
+                    <div class="pillar-score-stack">
+                      <div class="pillar-score-num">${p.score.toFixed(1)}点 <span style="font-size:0.78rem;color:var(--ink-muted);">評定${p.rating_5}</span></div>
+                      <div class="pillar-weight-note">配点ウェイト ${p.weight_pct.toFixed(0)}%</div>
+                    </div>
+                    <div class="pillar-grade-badge grade-text-${escHtml(p.grade)}">${escHtml(p.grade)}</div>
+                  </div>
+                </div>
+                <p class="pillar-summary">${escHtml(p.summary)}</p>
+                <div class="metric-list">
+                  ${p.metrics
+                    .map(
+                      (m) => `
+                      <div class="metric-row">
+                        <div class="metric-row-top">
+                          <span class="metric-label">${escHtml(m.label)}</span>
+                          <span class="metric-val">${escHtml(m.formatted)}</span>
+                        </div>
+                        <div class="metric-bar-track">
+                          <div class="metric-bar-fill fill-${escHtml(m.status)}" style="width:${m.status === "na" ? 15 : Math.max(4, Math.min(100, m.score))}%"></div>
+                        </div>
+                        <div class="metric-row-bot">
+                          <span>${escHtml(m.comment)}</span>
+                          <span>基準: ${escHtml(m.benchmark)}</span>
+                        </div>
+                      </div>
+                    `
+                    )
+                    .join("")}
+                </div>
+                ${p.id === "earnings" ? buildAnnualTrendsSvg(r.annual_trends, r.currency, r.currency_symbol) : ""}
+              </div>
+            `
+            )
+            .join("")}
+        </div>
+      </section>
+
+      <!-- E. 3-Year Price History & Latest Disclosures/News -->
+      <section class="panel-card">
+        <span class="section-kicker">3-YEAR PRICE CHART</span>
+        <h2 class="section-title">過去3年間の月次株価推移 ＆ 適正買値ライン</h2>
+        <div class="chart-box" style="margin-top:12px;margin-bottom:0;">
+          ${buildPriceHistorySvg(r)}
+        </div>
+      </section>
+
+      <section class="panel-card">
+        <div class="panel-head-row">
+          <div>
+            <span class="section-kicker">DISCLOSURES & NEWS FEED</span>
+            <h2 class="section-title">④ 最新の適時開示・決算・ニュース（変化チェック）</h2>
+            <p class="section-sub">上方修正・増配・自社株買い等のポジティブ変化と懸念材料を自動タグ付けしています。</p>
+          </div>
+        </div>
+        <div class="news-list">
+          ${
+            r.news_disclosures.length
+              ? r.news_disclosures
+                  .map(
+                    (n) => `
+                    <a class="news-item" href="${escHtml(n.url)}" target="_blank" rel="noopener noreferrer">
+                      <div>
+                        <p class="news-title">${escHtml(n.title)}</p>
+                        <div class="news-meta">
+                          <span class="cat-pill">${escHtml(categoryLabels[n.category] || n.category)}</span>
+                          <span>${escHtml(n.source)}</span>
+                          <span class="mono">${escHtml(n.published_at)}</span>
+                          ${n.matched_keywords.map((kw) => `<span>#${escHtml(kw)}</span>`).join("")}
+                        </div>
+                      </div>
+                      <span class="sent-pill sent-${escHtml(n.sentiment)}">${escHtml(sentLabels[n.sentiment] || "中立")}</span>
+                    </a>
+                  `
+                  )
+                  .join("")
+              : `<p style="color:var(--ink-muted);font-size:0.88rem;">直近のニュース記事は見つかりませんでした。</p>`
+          }
+        </div>
+      </section>
+    `;
+
+    // Wire report action buttons
+    $("btn-toggle-watchlist")?.addEventListener("click", () => toggleWatchlist(r));
+    $("btn-toggle-compare")?.addEventListener("click", () => toggleCompare(r));
+    $("btn-refresh-report")?.addEventListener("click", () => loadStockReport(r.symbol, true));
+    $("btn-print-report")?.addEventListener("click", () => window.print());
+    $("btn-export-md")?.addEventListener("click", () => exportReportMarkdown(r));
+    document.querySelectorAll("[data-scroll-pillar]").forEach((el) => {
+      el.addEventListener("click", () => {
+        document.getElementById(`pillar-${el.dataset.scrollPillar}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    });
+  }
+
+  function exportReportMarkdown(r) {
+    const v = r.valuation;
+    const s = r.seasonality;
+    const lines = [
+      `# 株式通信簿：${r.name} (${r.symbol})`,
+      `- 市場: ${r.rakuten_category} / ${r.market_label}`,
+      `- 現在株価: ${fmtPrice(r.current_price, r.currency_symbol, r.currency)}（作成日時: ${r.generated_at}）`,
+      `- **総合評価: ${r.overall_grade}（${r.overall_score.toFixed(1)}点 / 評定 ${r.overall_rating_5}/5）**`,
+      "",
+      `## 総評`,
+      r.teacher_comment,
+      "",
+      `## 4軸通信簿`,
+      ...r.pillars.map((p) => `- **${p.title}**: ${p.grade}（${p.score.toFixed(1)}点・評定${p.rating_5}）— ${p.summary}`),
+      "",
+      `## 買い判定＆適正買値`,
+      `- 判定: **${v.verdict_label}**`,
+      `- ${v.action_headline}`,
+      `- 推計適正株価: ${fmtPrice(v.fair_value, v.currency_symbol, v.currency)} / 買い目安価格: ${fmtPrice(v.target_buy_price, v.currency_symbol, v.currency)} / 強気買い: ${fmtPrice(v.strong_buy_price, v.currency_symbol, v.currency)}`,
+      "",
+      `## 過去3年の月次周期性＆買い月予測`,
+      `- ステータス: **${s.pattern_label}**`,
+      `- ${s.prediction_headline}`,
+      `- ${s.prediction_detail}`,
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `kabu-tsushinbo_${r.symbol.replace(/[^A-Za-z0-9]/g, "_")}.md`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showStatus(`${r.symbol} の通信簿をMarkdown形式で保存しました。`);
+  }
+
+  /* ---------------- Watchlist & Batch Scanner ---------------- */
+
+  async function loadWatchlist() {
+    try {
+      state.watchlist = await apiJson("/api/watchlist");
+      $("watchlist-count-badge").textContent = String(state.watchlist.length);
+      renderWatchlistBar();
+    } catch (_) {}
+  }
+
+  async function toggleWatchlist(report) {
+    const exists = state.watchlist.some((w) => w.symbol.toUpperCase() === report.symbol.toUpperCase());
+    try {
+      if (exists) {
+        state.watchlist = await apiJson(`/api/watchlist/${encodeURIComponent(report.symbol)}`, { method: "DELETE" });
+        showStatus(`${report.name} をウォッチリストから解除しました。`);
+      } else {
+        state.watchlist = await apiJson("/api/watchlist", {
+          method: "POST",
+          body: JSON.stringify({ symbol: report.symbol, name: report.name, market: report.market }),
+        });
+        showStatus(`${report.name} をウォッチリストに追加しました。`);
+      }
+      $("watchlist-count-badge").textContent = String(state.watchlist.length);
+      renderReportCard(report);
+      renderWatchlistBar();
+    } catch (err) {
+      showStatus(err.message, "error");
+    }
+  }
+
+  function renderWatchlistBar() {
+    const bar = $("watchlist-chips-bar");
+    if (!bar) return;
+    if (!state.watchlist.length) {
+      bar.innerHTML = `<span style="color:var(--ink-muted);font-size:0.85rem;">ウォッチリストが空です。個別銘柄の通信簿から「☆ ウォッチリスト追加」を押して登録してください。</span>`;
+      return;
+    }
+    bar.innerHTML = state.watchlist
+      .map(
+        (w) => `
+        <span class="wl-chip">
+          <button class="wl-chip-open" data-open-sym="${escHtml(w.symbol)}" type="button">${escHtml(w.symbol)} ${escHtml(w.name)}</button>
+          <button class="wl-chip-del" data-del-sym="${escHtml(w.symbol)}" type="button" title="削除">✕</button>
+        </span>
+      `
+      )
+      .join("");
+    bar.querySelectorAll("[data-open-sym]").forEach((btn) => {
+      btn.addEventListener("click", () => loadStockReport(btn.dataset.openSym));
+    });
+    bar.querySelectorAll("[data-del-sym]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        state.watchlist = await apiJson(`/api/watchlist/${encodeURIComponent(btn.dataset.delSym)}`, { method: "DELETE" });
+        $("watchlist-count-badge").textContent = String(state.watchlist.length);
+        renderWatchlistBar();
+      });
+    });
+  }
+
+  async function runBatchScan() {
+    const symbols = state.watchlist.map((w) => w.symbol);
+    if (!symbols.length) {
+      showStatus("スキャンする銘柄をウォッチリストに追加してください。", "error");
+      return;
+    }
+    $("scanner-loading").classList.remove("hidden");
+    $("run-batch-scan-btn").disabled = true;
+    try {
+      const data = await apiJson("/api/scan", {
+        method: "POST",
+        body: JSON.stringify({ symbols }),
+      });
+      renderScannerTable(data.items || []);
+    } catch (err) {
+      showStatus(err.message, "error");
+    } finally {
+      $("scanner-loading").classList.add("hidden");
+      $("run-batch-scan-btn").disabled = false;
+    }
+  }
+
+  function renderScannerTable(items) {
+    const wrap = $("scanner-results");
+    if (!items.length) {
+      wrap.innerHTML = `<p style="color:var(--ink-muted);">スキャン結果がありません。</p>`;
+      return;
+    }
+    wrap.innerHTML = `
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>銘柄</th>
+            <th class="num">総合評価</th>
+            <th>4軸（業/財/指/開）</th>
+            <th class="num">現在株価</th>
+            <th class="num">買い目安</th>
+            <th>買い判定</th>
+            <th>3年周期・買い月予測</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${items
+            .map((it) => {
+              const pg = it.pillar_grades || {};
+              const gradesStr = ["earnings", "financial", "valuation", "disclosure"]
+                .map((k) => `<span class="grade-text-${pg[k]?.grade || "B"}" style="font-weight:800;">${pg[k]?.grade || "-"}</span>`)
+                .join(" / ");
+              const cycleStr = it.has_2yr_pattern
+                ? `<strong style="color:var(--accent-jade);">${it.primary_buy_month}月買い候補</strong> ${it.is_currently_buy_season ? "🔥今月!" : ""} <span class="mono" style="font-size:0.74rem;color:var(--ink-muted);">(r=${it.best_pair_corr?.toFixed(2) ?? "-"})</span>`
+                : `<span style="color:var(--ink-muted);">明確な周期なし</span>`;
+              return `
+                <tr class="scanner-row" data-scan-sym="${escHtml(it.symbol)}">
+                  <td><strong>${escHtml(it.flag)} ${escHtml(it.name)}</strong><div class="mono" style="font-size:0.75rem;color:var(--ink-muted);">${escHtml(it.symbol)}</div></td>
+                  <td class="num"><span class="grade-text-${escHtml(it.overall_grade)}" style="font-family:var(--font-serif);font-size:1.15rem;font-weight:900;">${escHtml(it.overall_grade)}</span> <span style="font-size:0.8rem;">(${it.overall_score.toFixed(0)})</span></td>
+                  <td class="mono">${gradesStr}</td>
+                  <td class="num">${fmtPrice(it.current_price, it.currency_symbol, it.currency)}</td>
+                  <td class="num" style="color:var(--accent-jade);font-weight:700;">${fmtPrice(it.target_buy_price, it.currency_symbol, it.currency)}</td>
+                  <td><span class="sent-pill ${it.verdict_code === "STRONG_BUY" || it.verdict_code === "BUY" ? "sent-positive" : it.verdict_code === "OVERVALUED" ? "sent-negative" : "sent-neutral"}">${escHtml(it.verdict_label)}</span></td>
+                  <td>${cycleStr}</td>
+                </tr>
+              `;
+            })
+            .join("")}
+        </tbody>
+      </table>
+    `;
+    wrap.querySelectorAll("[data-scan-sym]").forEach((row) => {
+      row.addEventListener("click", () => loadStockReport(row.dataset.scanSym));
+    });
+  }
+
+  /* ---------------- Comparison Tray ---------------- */
+
+  function toggleCompare(report) {
+    const idx = state.compareList.findIndex((c) => c.symbol.toUpperCase() === report.symbol.toUpperCase());
+    if (idx >= 0) {
+      state.compareList.splice(idx, 1);
+      showStatus(`${report.name} を比較リストから外しました。`);
+    } else {
+      if (state.compareList.length >= 4) {
+        showStatus("比較できるのは最大4銘柄までです。", "error");
+        return;
+      }
+      state.compareList.push(report);
+      showStatus(`${report.name} を比較リストに追加しました（現在 ${state.compareList.length}銘柄）。`);
+    }
+    $("compare-count-badge").textContent = String(state.compareList.length);
+    renderReportCard(report);
+    renderCompareView();
+  }
+
+  function renderCompareView() {
+    const el = $("compare-container");
+    if (!state.compareList.length) {
+      el.innerHTML = `<p style="color:var(--ink-muted);font-size:0.88rem;">まだ比較対象の銘柄がありません。通信簿分析画面で「＋ 比較に追加」ボタンを押すと最大4銘柄を横並び比較できます。</p>`;
+      return;
+    }
+    el.innerHTML = state.compareList
+      .map(
+        (r) => `
+        <div class="compare-card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+            <div>
+              <div style="font-size:0.75rem;color:var(--ink-muted);">${escHtml(r.flag)} ${escHtml(r.symbol)}</div>
+              <strong style="font-family:var(--font-serif);font-size:1.05rem;">${escHtml(r.name)}</strong>
+            </div>
+            <span class="grade-text-${escHtml(r.overall_grade)}" style="font-family:var(--font-serif);font-size:1.6rem;font-weight:900;">${escHtml(r.overall_grade)}</span>
+          </div>
+          <div class="compare-kv"><span>総合スコア</span><strong class="mono">${r.overall_score.toFixed(1)}点 (評定${r.overall_rating_5})</strong></div>
+          ${r.pillars.map((p) => `<div class="compare-kv"><span>${escHtml(p.title)}</span><strong class="mono grade-text-${p.grade}">${p.grade} (${p.score.toFixed(0)})</strong></div>`).join("")}
+          <div class="compare-kv"><span>現在株価</span><strong class="mono">${fmtPrice(r.current_price, r.currency_symbol, r.currency)}</strong></div>
+          <div class="compare-kv"><span>推計適正株価</span><strong class="mono">${fmtPrice(r.valuation.fair_value, r.currency_symbol, r.currency)}</strong></div>
+          <div class="compare-kv"><span>買い目安価格</span><strong class="mono" style="color:var(--accent-jade);">${fmtPrice(r.valuation.target_buy_price, r.currency_symbol, r.currency)}</strong></div>
+          <div class="compare-kv"><span>買い判定</span><strong>${escHtml(r.valuation.verdict_label)}</strong></div>
+          <div class="compare-kv"><span>3年周期・買い月</span><strong>${r.seasonality.has_2yr_pattern ? `${r.seasonality.primary_buy_month}月` : "周期なし"}</strong></div>
+          <div style="display:flex;gap:8px;margin-top:6px;">
+            <button class="btn-outline" style="flex:1;" data-cmp-open="${escHtml(r.symbol)}" type="button">詳細を見る</button>
+            <button class="btn-ghost" data-cmp-del="${escHtml(r.symbol)}" type="button">外す</button>
+          </div>
+        </div>
+      `
+      )
+      .join("");
+
+    el.querySelectorAll("[data-cmp-open]").forEach((btn) => {
+      btn.addEventListener("click", () => loadStockReport(btn.dataset.cmpOpen));
+    });
+    el.querySelectorAll("[data-cmp-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.compareList = state.compareList.filter((c) => c.symbol !== btn.dataset.cmpDel);
+        $("compare-count-badge").textContent = String(state.compareList.length);
+        renderCompareView();
+      });
+    });
+  }
+
+  /* ---------------- Settings Modal ---------------- */
+
+  async function loadSettings() {
+    try {
+      const data = await apiJson("/api/settings");
+      state.settings = data.settings;
+      state.presets = data.presets || [];
+      $("quick-preset-select").value = state.settings.preset || "balanced";
+      populateSettingsModal();
+    } catch (_) {}
+  }
+
+  function populateSettingsModal() {
+    const s = state.settings;
+    if (!s) return;
+
+    // Presets
+    const pc = $("modal-preset-cards");
+    pc.innerHTML = state.presets
+      .map(
+        (p) => `
+        <button class="preset-card ${s.preset === p.id ? "selected" : ""}" data-preset-id="${escHtml(p.id)}" type="button">
+          <strong>${escHtml(p.name)}</strong>
+          <span>${escHtml(p.description)}</span>
+        </button>
+      `
+      )
+      .join("");
+
+    pc.querySelectorAll(".preset-card").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pid = btn.dataset.presetId;
+        const p = state.presets.find((x) => x.id === pid);
+        if (!p) return;
+        s.preset = pid;
+        $("set-w-earnings").value = p.weights.earnings;
+        $("set-w-financial").value = p.weights.financial;
+        $("set-w-valuation").value = p.weights.valuation;
+        $("set-w-disclosure").value = p.weights.disclosure;
+        $("set-per-jp").value = p.target_per_jp;
+        $("set-per-us").value = p.target_per_us;
+        $("set-per-asia").value = p.target_per_asia;
+        $("set-pbr").value = p.target_pbr;
+        $("set-roe").value = p.target_roe;
+        $("set-div").value = p.target_dividend_yield;
+        $("set-mos").value = p.margin_of_safety_pct;
+        $("set-dcf-r").value = p.dcf_discount_rate;
+        $("set-dcf-g").value = p.dcf_terminal_growth;
+        updateWeightLabels();
+        pc.querySelectorAll(".preset-card").forEach((b) => b.classList.toggle("selected", b.dataset.presetId === pid));
+      });
+    });
+
+    // Weights
+    const w = s.weights || {};
+    $("set-w-earnings").value = w.earnings ?? 30;
+    $("set-w-financial").value = w.financial ?? 25;
+    $("set-w-valuation").value = w.valuation ?? 25;
+    $("set-w-disclosure").value = w.disclosure ?? 20;
+    updateWeightLabels();
+
+    // Valuation
+    const vr = s.valuation_rules || {};
+    $("set-per-jp").value = vr.target_per_jp ?? 15;
+    $("set-per-us").value = vr.target_per_us ?? 22;
+    $("set-per-asia").value = vr.target_per_asia ?? 14;
+    $("set-pbr").value = vr.target_pbr ?? 1.5;
+    $("set-roe").value = vr.target_roe ?? 12;
+    $("set-div").value = vr.target_dividend_yield ?? 3.5;
+    $("set-mos").value = vr.margin_of_safety_pct ?? 15;
+    $("set-dcf-r").value = vr.dcf_discount_rate ?? 8.5;
+    $("set-dcf-g").value = vr.dcf_terminal_growth ?? 2.0;
+    $("set-m-per").checked = vr.enable_per_model !== false;
+    $("set-m-pbr").checked = vr.enable_pbr_roe_model !== false;
+    $("set-m-graham").checked = vr.enable_graham_model !== false;
+    $("set-m-dcf").checked = vr.enable_dcf !== false;
+    $("set-m-div").checked = vr.enable_dividend_model !== false;
+    $("set-m-analyst").checked = vr.enable_analyst_model !== false;
+
+    // Seasonality
+    const sr = s.seasonality_rules || {};
+    $("set-sea-corr").value = sr.correlation_threshold ?? 0.45;
+    $("set-sea-dir").value = sr.direction_match_threshold ?? 66.7;
+    $("set-sea-mode").value = sr.mode || "hybrid";
+    updateSeasonalityLabels();
+
+    // Data sources & APIs
+    const ds = s.data_sources || {};
+    const flags = s.data_source_status || {};
+    $("set-ds-yfnews").checked = ds.use_yahoo_news !== false;
+    $("set-ds-gnews").checked = ds.use_google_news !== false;
+    $("set-jquants-token").value = ds.jquants_refresh_token || "";
+    $("set-jquants-email").value = ds.jquants_email || "";
+    $("set-edinet-key").value = ds.edinet_api_key || "";
+    $("set-finnhub-key").value = ds.finnhub_api_key || "";
+    $("set-av-key").value = ds.alpha_vantage_api_key || "";
+
+    const setBadge = (id, isSet) => {
+      const el = $(id);
+      if (!el) return;
+      el.textContent = isSet ? "設定済" : "未設定";
+      el.classList.toggle("configured", Boolean(isSet));
+    };
+    setBadge("badge-jquants", flags.jquants_refresh_token_set || Boolean(ds.jquants_email));
+    setBadge("badge-edinet", flags.edinet_api_key_set);
+    setBadge("badge-finnhub", flags.finnhub_api_key_set);
+    setBadge("badge-alpha", flags.alpha_vantage_api_key_set);
+  }
+
+  function updateWeightLabels() {
+    const e = Number($("set-w-earnings").value);
+    const f = Number($("set-w-financial").value);
+    const v = Number($("set-w-valuation").value);
+    const d = Number($("set-w-disclosure").value);
+    $("w-val-earnings").textContent = `${e}%`;
+    $("w-val-financial").textContent = `${f}%`;
+    $("w-val-valuation").textContent = `${v}%`;
+    $("w-val-disclosure").textContent = `${d}%`;
+    const total = e + f + v + d;
+    $("weight-total-note").textContent = `合計: ${total}%${total !== 100 ? "（自動で100%に正規化）" : ""}`;
+  }
+
+  function updateSeasonalityLabels() {
+    const corr = Number($("set-sea-corr").value);
+    const dir = Number($("set-sea-dir").value);
+    const mo = Math.round((dir / 100) * 12);
+    $("sea-corr-val").textContent = corr.toFixed(2);
+    $("sea-dir-val").textContent = `${dir.toFixed(1)}% (約${mo}/12ヶ月)`;
+  }
+
+  async function saveSettingsFromModal() {
+    const selectedPresetEl = document.querySelector(".preset-card.selected");
+    const payload = {
+      preset: selectedPresetEl ? selectedPresetEl.dataset.presetId : state.settings?.preset || "balanced",
+      weights: {
+        earnings: Number($("set-w-earnings").value),
+        financial: Number($("set-w-financial").value),
+        valuation: Number($("set-w-valuation").value),
+        disclosure: Number($("set-w-disclosure").value),
+      },
+      valuation_rules: {
+        target_per_jp: Number($("set-per-jp").value),
+        target_per_us: Number($("set-per-us").value),
+        target_per_asia: Number($("set-per-asia").value),
+        target_pbr: Number($("set-pbr").value),
+        target_roe: Number($("set-roe").value),
+        target_dividend_yield: Number($("set-div").value),
+        margin_of_safety_pct: Number($("set-mos").value),
+        dcf_discount_rate: Number($("set-dcf-r").value),
+        dcf_terminal_growth: Number($("set-dcf-g").value),
+        enable_per_model: $("set-m-per").checked,
+        enable_pbr_roe_model: $("set-m-pbr").checked,
+        enable_graham_model: $("set-m-graham").checked,
+        enable_dcf: $("set-m-dcf").checked,
+        enable_dividend_model: $("set-m-div").checked,
+        enable_analyst_model: $("set-m-analyst").checked,
+      },
+      seasonality_rules: {
+        correlation_threshold: Number($("set-sea-corr").value),
+        direction_match_threshold: Number($("set-sea-dir").value),
+        mode: $("set-sea-mode").value,
+      },
+      data_sources: {
+        use_yahoo_news: $("set-ds-yfnews").checked,
+        use_google_news: $("set-ds-gnews").checked,
+        jquants_refresh_token: $("set-jquants-token").value.trim(),
+        jquants_email: $("set-jquants-email").value.trim(),
+        edinet_api_key: $("set-edinet-key").value.trim(),
+        finnhub_api_key: $("set-finnhub-key").value.trim(),
+        alpha_vantage_api_key: $("set-av-key").value.trim(),
+      },
+    };
+    try {
+      const res = await apiJson("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
+      state.settings = res.settings;
+      $("quick-preset-select").value = state.settings.preset || "balanced";
+      $("settings-modal").classList.add("hidden");
+      showStatus("詳細設定を保存しました。最新設定で通信簿を再計算します。");
+      if (state.currentReport) {
+        loadStockReport(state.currentReport.symbol, false);
+      }
+    } catch (err) {
+      showStatus(err.message, "error");
+    }
+  }
+
+  /* ---------------- Event Wiring & Boot ---------------- */
+
+  function bindEvents() {
+    // Nav tabs
+    document.querySelectorAll(".nav-tab").forEach((btn) => {
+      btn.addEventListener("click", () => switchView(btn.dataset.view));
+    });
+
+    $("brand-logo").addEventListener("click", () => switchView("report"));
+
+    // Theme toggle
+    $("theme-toggle-btn").addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme");
+      applyTheme(cur === "night" ? "editorial" : "night");
+    });
+
+    // Quick preset selector
+    $("quick-preset-select").addEventListener("change", async (e) => {
+      const preset = e.target.value;
+      try {
+        const res = await apiJson("/api/settings", { method: "PUT", body: JSON.stringify({ preset }) });
+        state.settings = res.settings;
+        populateSettingsModal();
+        showStatus(`評価スタイルを「${e.target.selectedOptions[0].textContent}」に切り替えました。`);
+        if (state.currentReport) loadStockReport(state.currentReport.symbol, false);
+      } catch (err) {
+        showStatus(err.message, "error");
+      }
+    });
+
+    // Market filter pills
+    document.querySelectorAll(".market-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        state.marketFilter = pill.dataset.market;
+        document.querySelectorAll(".market-pill").forEach((p) => p.classList.toggle("active", p === pill));
+        const q = $("stock-search-input").value.trim();
+        if (q) fetchSearchSuggestions(q);
+      });
+    });
+
+    // Search form & autocomplete
+    const input = $("stock-search-input");
+    input.addEventListener("input", () => {
+      clearTimeout(state.searchDebounce);
+      state.searchDebounce = setTimeout(() => fetchSearchSuggestions(input.value), 180);
+    });
+    input.addEventListener("focus", () => {
+      if (input.value.trim()) fetchSearchSuggestions(input.value);
+    });
+    input.addEventListener("blur", () => {
+      setTimeout(() => $("search-dropdown").classList.add("hidden"), 180);
+    });
+    input.addEventListener("keydown", (e) => {
+      const dd = $("search-dropdown");
+      if (dd.classList.contains("hidden") || !state.searchResults.length) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        state.searchFocusIdx = (state.searchFocusIdx + 1) % state.searchResults.length;
+        renderSearchDropdown();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        state.searchFocusIdx = (state.searchFocusIdx - 1 + state.searchResults.length) % state.searchResults.length;
+        renderSearchDropdown();
+      } else if (e.key === "Enter" && state.searchFocusIdx >= 0) {
+        e.preventDefault();
+        const sym = state.searchResults[state.searchFocusIdx].symbol;
+        input.value = sym;
+        dd.classList.add("hidden");
+        loadStockReport(sym);
+      } else if (e.key === "Escape") {
+        dd.classList.add("hidden");
+      }
+    });
+
+    $("stock-search-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      loadStockReport(input.value);
+    });
+
+    // Quick stock chips
+    document.querySelectorAll(".quick-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const sym = chip.dataset.symbol;
+        input.value = sym;
+        loadStockReport(sym);
+      });
+    });
+
+    // Scanner & Compare buttons
+    $("run-batch-scan-btn").addEventListener("click", runBatchScan);
+    $("clear-compare-btn").addEventListener("click", () => {
+      state.compareList = [];
+      $("compare-count-badge").textContent = "0";
+      renderCompareView();
+    });
+
+    // Settings Modal
+    $("open-settings-btn").addEventListener("click", () => {
+      populateSettingsModal();
+      $("settings-modal").classList.remove("hidden");
+    });
+    const closeModal = () => $("settings-modal").classList.add("hidden");
+    $("close-settings-btn").addEventListener("click", closeModal);
+    $("cancel-settings-btn").addEventListener("click", closeModal);
+    $("settings-modal").addEventListener("click", (e) => {
+      if (e.target === $("settings-modal")) closeModal();
+    });
+
+    document.querySelectorAll(".modal-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        const target = tab.dataset.stab;
+        document.querySelectorAll(".modal-tab").forEach((t) => t.classList.toggle("active", t === tab));
+        document.querySelectorAll(".stab-pane").forEach((p) => {
+          const active = p.id === `stab-${target}`;
+          p.classList.toggle("active", active);
+          p.classList.toggle("hidden", !active);
+        });
+      });
+    });
+
+    ["set-w-earnings", "set-w-financial", "set-w-valuation", "set-w-disclosure"].forEach((id) => {
+      $(id).addEventListener("input", updateWeightLabels);
+    });
+    ["set-sea-corr", "set-sea-dir"].forEach((id) => {
+      $(id).addEventListener("input", updateSeasonalityLabels);
+    });
+
+    $("save-settings-btn").addEventListener("click", saveSettingsFromModal);
+    $("reset-settings-btn").addEventListener("click", async () => {
+      try {
+        const res = await apiJson("/api/settings/reset", { method: "POST" });
+        state.settings = res.settings;
+        populateSettingsModal();
+        showStatus("評価・買値・周期性設定を初期値にリセットしました。");
+      } catch (err) {
+        showStatus(err.message, "error");
+      }
+    });
+
+    // External API Test Buttons
+    document.querySelectorAll("[data-test-api]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const provider = btn.dataset.testApi;
+        const msgEl = $(`test-msg-${provider}`);
+        msgEl.className = "api-test-msg";
+        msgEl.textContent = "接続テスト中（まず現在の入力を保存します）...";
+        // Save current API inputs first
+        await apiJson("/api/settings", {
+          method: "PUT",
+          body: JSON.stringify({
+            data_sources: {
+              jquants_refresh_token: $("set-jquants-token").value.trim(),
+              jquants_email: $("set-jquants-email").value.trim(),
+              edinet_api_key: $("set-edinet-key").value.trim(),
+              finnhub_api_key: $("set-finnhub-key").value.trim(),
+              alpha_vantage_api_key: $("set-av-key").value.trim(),
+            },
+          }),
+        });
+        const res = await apiJson(`/api/settings/test-api/${provider}`, { method: "POST" });
+        msgEl.className = `api-test-msg ${res.ok ? "ok" : "err"}`;
+        msgEl.textContent = res.message;
+        await loadSettings();
+      });
+    });
+  }
+
+  async function init() {
+    applyTheme(localStorage.getItem("kabu_theme") || "editorial");
+    bindEvents();
+    await Promise.all([loadSettings(), loadWatchlist()]);
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();

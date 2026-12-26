@@ -22,7 +22,7 @@ from .config import (
     save_watchlist,
 )
 from .data_fetcher import fetch_stock_bundle, test_external_api_connection
-from .market_catalog import resolve_query_to_symbol, search_stocks
+from .market_catalog import get_jpx_master_info, refresh_jpx_master, resolve_query_to_symbol, search_stocks
 from .models import (
     AnnualTrendPoint,
     BatchScanRequest,
@@ -124,7 +124,16 @@ async def get_markets() -> Dict[str, Any]:
     return {
         "markets": list(RAKUTEN_MARKETS.values()),
         "presets": list(STYLE_PRESETS.values()),
+        "jpx_master": get_jpx_master_info(),
     }
+
+
+@app.post("/api/jpx/refresh")
+async def api_refresh_jpx() -> Dict[str, Any]:
+    try:
+        return await refresh_jpx_master()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"JPX銘柄マスタ更新に失敗しました: {exc}") from exc
 
 
 @app.get("/api/search", response_model=List[SearchResult])

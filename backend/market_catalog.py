@@ -1,12 +1,30 @@
-"""Multi-market stock catalog and search resolver for Rakuten Securities markets (JP, US, HK/CN, ASEAN)."""
+"""Multi-market stock catalog and 4-layer search resolver for Rakuten Securities markets (JP, US, HK/CN, ASEAN).
+
+Search layers:
+1. Built-in featured catalog (JP / US / HK / ASEAN with Japanese aliases & readings)
+2. Official JPX TSE listed master (`data/jpx_stocks.json`, ~4,450 Prime/Standard/Growth/REIT/ETF issues)
+3. Yahoo!ファイナンス日本 live search (supports Japanese kanji/katakana queries for JP & US/foreign stocks)
+4. Yahoo Finance global search API (supports English names & global tickers across US/HK/ASEAN)
+"""
 from __future__ import annotations
 
+import io
+import json
 import re
+import unicodedata
+import xml.etree.ElementTree as ET
+import zipfile
 from typing import Any, Dict, List, Optional
-import httpx
 
-from .config import RAKUTEN_MARKETS, detect_market_from_symbol
+import httpx
+from bs4 import BeautifulSoup
+
+from .config import DATA_DIR, RAKUTEN_MARKETS, detect_market_from_symbol
 from .models import SearchResult
+
+JPX_MASTER_PATH = DATA_DIR / "jpx_stocks.json"
+JPX_LIST_PAGE_URL = "https://www.jpx.co.jp/markets/statistics-equities/misc/01.html"
+JPX_DEFAULT_XLSX_URL = "https://www.jpx.co.jp/markets/statistics-equities/misc/tvdivq0000001vg2-att/data_j.xlsx"
 
 # 楽天証券取扱の主要銘柄カタログ（日本語名・読み・英語名・コードの即時検索用）
 # (symbol, name_ja, name_en, market, sector, aliases)
@@ -74,6 +92,7 @@ BUILT_IN_CATALOG: List[tuple[str, str, str, str, str, str]] = [
     ("7832.T", "バンダイナムコホールディングス", "Bandai Namco", "JP", "その他製品", "ばんだいなむこ 7832"),
     ("8801.T", "三井不動産", "Mitsui Fudosan", "JP", "不動産業", "みついふどうさん 8801"),
     ("8802.T", "三菱地所", "Mitsubishi Estate", "JP", "不動産業", "みつびしじしょ 8802"),
+    ("9301.T", "三菱倉庫", "Mitsubishi Logistics", "JP", "倉庫・運輸関連業", "みつびしそうこ mitsubishi logistics 9301"),
     ("1925.T", "大和ハウス工業", "Daiwa House", "JP", "建設業", "だいわはうす 1925"),
     ("1928.T", "積水ハウス", "Sekisui House", "JP", "建設業", "せきすいはうす 1928"),
     ("2502.T", "アサヒグループホールディングス", "Asahi Group", "JP", "食料品", "あさひビール asahi 2502"),
@@ -166,28 +185,177 @@ CATALOG_BY_SYMBOL: Dict[str, tuple[str, str, str, str, str, str]] = {
     row[0].upper(): row for row in BUILT_IN_CATALOG
 }
 
+# Loaded lazily from data/jpx_stocks.json (~4,450 TSE issues)
+_JPX_ITEMS: List[Dict[str, str]] = []
+_JPX_BY_SYMBOL: Dict[str, Dict[str, str]] = {}
+_JPX_META: Dict[str, Any] = {"as_of": "", "count": 0}
+
+
+def _norm_text(s: str) -> str:
+    """Normalize Japanese & ASCII query text (NFKC, lowercase, katakana->hiragana, strip spaces/dots)."""
+    t = unicodedata.normalize("NFKC", s or "").lower().strip()
+    # Convert full-width Katakana to Hiragana so ひらがな / カタカナ match interchangeably
+    out = []
+    for ch in t:
+        code = ord(ch)
+        if 0x30A1 <= code <= 0x30F6:
+            out.append(chr(code - 0x60))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _strip_corp_noise(s: str) -> str:
+    return re.sub(r"[\s・\-\.\(\)（）株式会社会社\(\)株]+", "", s)
+
+
+def _load_jpx_master() -> None:
+    global _JPX_ITEMS, _JPX_BY_SYMBOL, _JPX_META
+    if _JPX_ITEMS:
+        return
+    if not JPX_MASTER_PATH.exists():
+        return
+    try:
+        raw = json.loads(JPX_MASTER_PATH.read_text(encoding="utf-8"))
+        items = raw.get("items", [])
+        loaded: List[Dict[str, str]] = []
+        by_sym: Dict[str, Dict[str, str]] = {}
+        for it in items:
+            code = str(it.get("c", "")).strip().upper()
+            name = str(it.get("n", "")).strip()
+            if not code or not name:
+                continue
+            sym = f"{code}.T"
+            rec = {
+                "symbol": sym,
+                "code": code,
+                "name": name,
+                "name_norm": _norm_text(name),
+                "name_compact": _strip_corp_noise(_norm_text(name)),
+                "segment": str(it.get("m", "")),
+                "sector": str(it.get("s", "")),
+            }
+            loaded.append(rec)
+            by_sym[sym] = rec
+        _JPX_ITEMS = loaded
+        _JPX_BY_SYMBOL = by_sym
+        _JPX_META = {"as_of": raw.get("as_of", ""), "count": len(loaded)}
+    except Exception:
+        pass
+
+
+def get_jpx_master_info() -> Dict[str, Any]:
+    _load_jpx_master()
+    return dict(_JPX_META)
+
+
+async def refresh_jpx_master() -> Dict[str, Any]:
+    """Download the latest official JPX TSE listed issues Excel and rebuild data/jpx_stocks.json."""
+    global _JPX_ITEMS, _JPX_BY_SYMBOL, _JPX_META
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    async with httpx.AsyncClient(timeout=20.0, headers=headers, follow_redirects=True) as client:
+        xlsx_url = JPX_DEFAULT_XLSX_URL
+        try:
+            page = await client.get(JPX_LIST_PAGE_URL)
+            if page.status_code == 200:
+                m = re.search(r'href="([^"]+\.xlsx)"', page.text)
+                if m:
+                    href = m.group(1)
+                    xlsx_url = href if href.startswith("http") else f"https://www.jpx.co.jp{href}"
+        except Exception:
+            pass
+        resp = await client.get(xlsx_url)
+        resp.raise_for_status()
+
+    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+    shared = ["".join(t.text or "" for t in si.findall(".//m:t", ns)) for si in ss_root.findall("m:si", ns)]
+    ws_root = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+
+    def col_idx(cell_ref: str) -> int:
+        letters = "".join(ch for ch in cell_ref if ch.isalpha())
+        idx = 0
+        for ch in letters:
+            idx = idx * 26 + (ord(ch.upper()) - ord("A") + 1)
+        return idx - 1
+
+    items = []
+    as_of = ""
+    for row_i, row in enumerate(ws_root.findall(".//m:sheetData/m:row", ns)):
+        cols: Dict[int, str] = {}
+        for c in row.findall("m:c", ns):
+            ci = col_idx(c.attrib.get("r", "A1"))
+            t = c.attrib.get("t")
+            v = c.find("m:v", ns)
+            if v is None:
+                val = ""
+            elif t == "s":
+                val = shared[int(v.text or "0")]
+            else:
+                val = v.text or ""
+            cols[ci] = val.strip()
+        if row_i == 0:
+            continue
+        code = cols.get(1, "").upper()
+        name = unicodedata.normalize("NFKC", cols.get(2, "")).strip()
+        segment = cols.get(3, "")
+        sector33 = cols.get(5, "")
+        if not code or not name:
+            continue
+        if not as_of and cols.get(0):
+            as_of = cols[0]
+        if sector33 == "-":
+            sector33 = segment
+        items.append({"c": code, "n": name, "m": segment, "s": sector33})
+
+    payload = {"as_of": as_of, "count": len(items), "items": items}
+    JPX_MASTER_PATH.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    _JPX_ITEMS = []
+    _JPX_BY_SYMBOL = {}
+    _load_jpx_master()
+    return {"ok": True, "as_of": as_of, "count": len(items)}
+
 
 def get_catalog_entry(symbol: str) -> Optional[Dict[str, str]]:
-    row = CATALOG_BY_SYMBOL.get(symbol.upper())
-    if not row:
-        return None
-    sym, name_ja, name_en, market, sector, _ = row
-    m = RAKUTEN_MARKETS[market]
-    return {
-        "symbol": sym,
-        "name": name_ja,
-        "name_en": name_en,
-        "market": market,
-        "market_label": m["label"],
-        "rakuten_category": m["rakuten_category"],
-        "flag": m["flag"],
-        "sector": sector,
-    }
+    """Lookup Japanese name, market, and sector from featured catalog OR full 4,450-stock JPX master."""
+    sym = symbol.upper().strip()
+    row = CATALOG_BY_SYMBOL.get(sym)
+    if row:
+        s_code, name_ja, name_en, market, sector, _ = row
+        m = RAKUTEN_MARKETS[market]
+        return {
+            "symbol": s_code,
+            "name": name_ja,
+            "name_en": name_en,
+            "market": market,
+            "market_label": m["label"],
+            "rakuten_category": m["rakuten_category"],
+            "flag": m["flag"],
+            "sector": sector,
+        }
+
+    _load_jpx_master()
+    jpx = _JPX_BY_SYMBOL.get(sym)
+    if jpx:
+        m = RAKUTEN_MARKETS["JP"]
+        seg_short = jpx["segment"].replace("（内国株式）", "").replace("（外国株式）", "")
+        return {
+            "symbol": jpx["symbol"],
+            "name": jpx["name"],
+            "name_en": jpx["name"],
+            "market": "JP",
+            "market_label": f"日本株（東証{seg_short}）" if seg_short else m["label"],
+            "rakuten_category": m["rakuten_category"],
+            "flag": m["flag"],
+            "sector": jpx["sector"],
+        }
+    return None
 
 
 def normalize_direct_symbol(query: str, market_filter: str = "ALL") -> Optional[str]:
-    """Convert raw user ticker input like '7203', '141A', '0700', 'NVDA' into canonical Yahoo symbol."""
-    q = query.strip().upper()
+    """Convert raw user ticker input like '7203', '9301', '215A', '0700', 'NVDA' into canonical Yahoo symbol."""
+    q = unicodedata.normalize("NFKC", query or "").strip().upper()
     if not q:
         return None
 
@@ -195,7 +363,7 @@ def normalize_direct_symbol(query: str, market_filter: str = "ALL") -> Optional[
     if re.match(r"^[A-Z0-9\-]+\.[A-Z]{1,3}$", q):
         return q
 
-    # Japanese 4-digit code (or 2024+ TSE alphanumeric 4-char code like 141A, 255A)
+    # Japanese 4-digit code (or 2024+ TSE alphanumeric 4-char code like 141A, 215A, 255A)
     if re.match(r"^\d{4}$", q):
         if market_filter == "HK":
             return f"{q.zfill(4)}.HK"
@@ -203,7 +371,7 @@ def normalize_direct_symbol(query: str, market_filter: str = "ALL") -> Optional[
             return f"{q}.KL"
         return f"{q}.T"
 
-    if re.match(r"^\d{3}[A-Z]$", q) or re.match(r"^\d[A-Z]\d[A-Z]$", q):
+    if re.match(r"^\d{3}[A-Z]$", q) or re.match(r"^\d[A-Z]\d[A-Z]$", q) or re.match(r"^\d{2}[A-Z]\d$", q):
         return f"{q}.T"
 
     # HK 1-5 digit with leading zeros like 00700 or 0700
@@ -234,114 +402,143 @@ def _matches_market_filter(market: str, market_filter: str) -> bool:
     return market == market_filter
 
 
-async def search_stocks(query: str, market: str = "ALL", limit: int = 12) -> List[SearchResult]:
-    """Search across built-in JP/US/Asia catalog and Yahoo Finance live search API."""
-    q = query.strip()
-    results: List[SearchResult] = []
-    seen_symbols: set[str] = set()
+def _has_japanese_chars(text: str) -> bool:
+    return bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff]", text or ""))
 
-    # Empty query: return popular featured picks for the chosen market
-    if not q:
-        for sym, name_ja, name_en, m_code, sector, _ in BUILT_IN_CATALOG:
-            if not _matches_market_filter(m_code, market):
-                continue
-            m = RAKUTEN_MARKETS[m_code]
-            results.append(
+
+def _search_jpx_local(query: str, limit: int = 12) -> List[tuple[int, SearchResult]]:
+    """Fast local search across all ~4,450 official JPX TSE listed companies."""
+    _load_jpx_master()
+    if not _JPX_ITEMS:
+        return []
+
+    q_norm = _norm_text(query)
+    q_compact = _strip_corp_noise(q_norm)
+    q_upper = unicodedata.normalize("NFKC", query).strip().upper()
+    q_tokens = [tok for tok in q_norm.split() if tok]
+    m = RAKUTEN_MARKETS["JP"]
+
+    hits: List[tuple[int, SearchResult]] = []
+    for rec in _JPX_ITEMS:
+        code = rec["code"]
+        sym = rec["symbol"]
+        name_norm = rec["name_norm"]
+        name_compact = rec["name_compact"]
+        score = 0
+        if q_upper == code or q_upper == sym:
+            score = 100
+        elif name_norm == q_norm or (q_compact and name_compact == q_compact):
+            score = 98
+        elif name_norm.startswith(q_norm) or (q_compact and name_compact.startswith(q_compact)):
+            score = 88
+        elif code.startswith(q_upper):
+            score = 84
+        elif q_norm in name_norm or (q_compact and len(q_compact) >= 2 and q_compact in name_compact):
+            score = 76
+        elif len(q_tokens) > 1 and all(tok in f"{name_norm} {_norm_text(rec['sector'])} {code.lower()}" for tok in q_tokens):
+            score = 62
+        if score <= 0:
+            continue
+
+        # Slight tie-break boost for Prime > Standard > Growth > ETF/other
+        if "プライム" in rec["segment"]:
+            score += 3
+        elif "スタンダード" in rec["segment"]:
+            score += 1
+
+        seg_short = rec["segment"].replace("（内国株式）", "").replace("（外国株式）", "")
+        hits.append(
+            (
+                score,
                 SearchResult(
                     symbol=sym,
-                    name=name_ja,
-                    name_en=name_en,
-                    market=m_code,
-                    market_label=m["label"],
+                    name=rec["name"],
+                    name_en=None,
+                    market="JP",
+                    market_label=f"東証{seg_short}" if seg_short else m["label"],
                     rakuten_category=m["rakuten_category"],
                     flag=m["flag"],
-                    sector=sector,
-                    source="catalog",
-                )
-            )
-            if len(results) >= limit:
-                break
-        return results
-
-    q_lower = q.lower()
-    q_upper = q.upper()
-
-    # 1. Search built-in catalog (exact symbol match first, then prefix/substring)
-    scored_catalog: List[tuple[int, tuple[str, str, str, str, str, str]]] = []
-    for row in BUILT_IN_CATALOG:
-        sym, name_ja, name_en, m_code, sector, aliases = row
-        if not _matches_market_filter(m_code, market):
-            continue
-        sym_base = sym.split(".")[0].upper()
-        haystack = f"{sym} {name_ja} {name_en} {aliases} {sector}".lower()
-        score = 0
-        if q_upper == sym.upper() or q_upper == sym_base:
-            score = 100
-        elif sym.upper().startswith(q_upper) or sym_base.startswith(q_upper):
-            score = 85
-        elif q_lower in name_ja.lower() or q_lower in name_en.lower():
-            score = 75
-        elif q_lower in aliases.lower():
-            score = 65
-        elif all(tok in haystack for tok in q_lower.split()):
-            score = 50
-        if score > 0:
-            scored_catalog.append((score, row))
-
-    scored_catalog.sort(key=lambda x: (-x[0], x[1][0]))
-    for _, (sym, name_ja, name_en, m_code, sector, _) in scored_catalog[:limit]:
-        m = RAKUTEN_MARKETS[m_code]
-        seen_symbols.add(sym.upper())
-        results.append(
-            SearchResult(
-                symbol=sym,
-                name=name_ja,
-                name_en=name_en,
-                market=m_code,
-                market_label=m["label"],
-                rakuten_category=m["rakuten_category"],
-                flag=m["flag"],
-                sector=sector,
-                source="catalog",
+                    exchange="TSE",
+                    sector=rec["sector"],
+                    source="jpx",
+                ),
             )
         )
 
-    # 2. Direct ticker candidate if user entered a code not in catalog (e.g., 6752, 141A, MSFT)
-    direct = normalize_direct_symbol(q, market)
-    if direct and direct.upper() not in seen_symbols:
-        m_code = detect_market_from_symbol(direct)
-        if _matches_market_filter(m_code, market):
-            m = RAKUTEN_MARKETS.get(m_code, RAKUTEN_MARKETS["US"])
-            seen_symbols.add(direct.upper())
-            results.append(
-                SearchResult(
-                    symbol=direct,
-                    name=direct,
-                    name_en=direct,
-                    market=m_code,
-                    market_label=m["label"],
-                    rakuten_category=m["rakuten_category"],
-                    flag=m["flag"],
-                    source="direct",
+    hits.sort(key=lambda x: (-x[0], len(x[1].name), x[1].symbol))
+    return hits[:limit]
+
+
+async def _search_yahoo_jp(query: str, market: str = "ALL", limit: int = 10) -> List[SearchResult]:
+    """Query Yahoo!ファイナンス日本 search page — resolves Japanese names for both JP and US/foreign stocks."""
+    url = "https://finance.yahoo.co.jp/search/"
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    out: List[SearchResult] = []
+    seen: set[str] = set()
+    try:
+        async with httpx.AsyncClient(timeout=5.5, headers=headers, follow_redirects=True) as client:
+            resp = await client.get(url, params={"query": query})
+            if resp.status_code != 200:
+                return out
+            soup = BeautifulSoup(resp.text, "lxml")
+            for a in soup.select('a[href*="/quote/"]'):
+                href = a.get("href", "")
+                m_sym = re.search(r"/quote/([A-Za-z0-9\.\-\^]+)", href)
+                if not m_sym:
+                    continue
+                sym = m_sym.group(1).upper()
+                # Skip indices (^N225), FX (=X), funds (8-char alphanumeric)
+                if sym.startswith("^") or "=" in sym or len(sym) > 12:
+                    continue
+                if sym in seen:
+                    continue
+
+                txt = " ".join(a.get_text(" ", strip=True).split())
+                if len(txt) < 4 or "OTC" in txt or any(w in txt for w in ["チャート", "ニュース", "掲示板", "企業情報", "株主優待", "時系列"]):
+                    continue
+
+                # Parse title cleanly from Yahoo JP card text:
+                # e.g. "9301 東証PRM 三菱倉庫 (株) 1,299.5 ..." or "CRWD NASDAQ クラウドストライク ・ホールディングス 259.64 ..."
+                clean_name = txt
+                # Strip leading ticker + exchange label
+                clean_name = re.sub(r"^[A-Z0-9\.\-]+\s+(?:東証[A-Z]+|名証[A-Z]*|福証|札証|NASDAQ|NYSE|AMEX|HKEX|SGX)\s*", "", clean_name)
+                # Cut off at stock price / timestamp
+                clean_name = re.split(r"\s+\d[\d,]*\.\d+|\s+\d{1,3}(?:,\d{3})+\s", clean_name)[0].strip()
+                clean_name = re.sub(r"\s*\(株\)\s*", "", clean_name)
+                clean_name = re.sub(r"\s*・\s*", "・", clean_name).strip()
+                if not clean_name:
+                    clean_name = sym
+
+                m_code = detect_market_from_symbol(sym)
+                if not _matches_market_filter(m_code, market):
+                    continue
+                allowed_suffixes = (".T", ".S", ".F", ".N", ".HK", ".SS", ".SZ", ".SI", ".BK", ".KL", ".JK")
+                if "." in sym and not sym.endswith(allowed_suffixes):
+                    continue
+
+                seen.add(sym)
+                m_meta = RAKUTEN_MARKETS.get(m_code, RAKUTEN_MARKETS["US"])
+                out.append(
+                    SearchResult(
+                        symbol=sym,
+                        name=clean_name,
+                        name_en=None,
+                        market=m_code,
+                        market_label=m_meta["label"],
+                        rakuten_category=m_meta["rakuten_category"],
+                        flag=m_meta["flag"],
+                        source="yahoo_jp",
+                    )
                 )
-            )
-
-    # 3. Live Yahoo Finance Search API (supports arbitrary global & TSE & HK & ASEAN equities)
-    if len(results) < limit:
-        yf_results = await _search_yahoo_finance(q, market, limit=limit)
-        for item in yf_results:
-            if item.symbol.upper() in seen_symbols:
-                continue
-            seen_symbols.add(item.symbol.upper())
-            results.append(item)
-            if len(results) >= limit:
-                break
-
-    return results[:limit]
+                if len(out) >= limit:
+                    break
+    except Exception:
+        return out
+    return out
 
 
 async def _search_yahoo_finance(query: str, market: str = "ALL", limit: int = 10) -> List[SearchResult]:
-    """Query Yahoo Finance autocomplete search endpoint."""
+    """Query Yahoo Finance global autocomplete search endpoint."""
     url = "https://query2.finance.yahoo.com/v1/finance/search"
     params = {
         "q": query,
@@ -368,15 +565,14 @@ async def _search_yahoo_finance(query: str, market: str = "ALL", limit: int = 10
                     continue
                 exchange = q_item.get("exchange", "")
                 m_code = detect_market_from_symbol(sym, exchange)
-                # Filter to Rakuten Securities supported markets
                 allowed_suffixes = (".T", ".S", ".F", ".N", ".HK", ".SS", ".SZ", ".SI", ".BK", ".KL", ".JK")
                 if "." in sym and not sym.upper().endswith(allowed_suffixes):
                     continue
                 if not _matches_market_filter(m_code, market):
                     continue
                 m = RAKUTEN_MARKETS.get(m_code, RAKUTEN_MARKETS["US"])
-                cat = CATALOG_BY_SYMBOL.get(sym.upper())
-                display_name = cat[1] if cat else (q_item.get("shortname") or q_item.get("longname") or sym)
+                cat = get_catalog_entry(sym)
+                display_name = cat["name"] if cat else (q_item.get("shortname") or q_item.get("longname") or sym)
                 name_en = q_item.get("longname") or q_item.get("shortname") or sym
                 out.append(
                     SearchResult(
@@ -388,7 +584,7 @@ async def _search_yahoo_finance(query: str, market: str = "ALL", limit: int = 10
                         rakuten_category=m["rakuten_category"],
                         flag=m["flag"],
                         exchange=exchange,
-                        sector=q_item.get("sectorDisp") or q_item.get("sector"),
+                        sector=(cat.get("sector") if cat else None) or q_item.get("sectorDisp") or q_item.get("sector"),
                         source="yahoo",
                     )
                 )
@@ -399,32 +595,170 @@ async def _search_yahoo_finance(query: str, market: str = "ALL", limit: int = 10
     return out
 
 
+async def search_stocks(query: str, market: str = "ALL", limit: int = 12) -> List[SearchResult]:
+    """Search across featured catalog, full 4,450-stock JPX master, Yahoo Finance JP, and Yahoo global search."""
+    q = unicodedata.normalize("NFKC", query or "").strip()
+    results: List[SearchResult] = []
+    seen_symbols: set[str] = set()
+
+    # Empty query: return popular featured picks for the chosen market
+    if not q:
+        for sym, name_ja, name_en, m_code, sector, _ in BUILT_IN_CATALOG:
+            if not _matches_market_filter(m_code, market):
+                continue
+            m = RAKUTEN_MARKETS[m_code]
+            results.append(
+                SearchResult(
+                    symbol=sym,
+                    name=name_ja,
+                    name_en=name_en,
+                    market=m_code,
+                    market_label=m["label"],
+                    rakuten_category=m["rakuten_category"],
+                    flag=m["flag"],
+                    sector=sector,
+                    source="catalog",
+                )
+            )
+            if len(results) >= limit:
+                break
+        return results
+
+    q_norm = _norm_text(q)
+    q_upper = q.upper()
+    q_compact = _strip_corp_noise(q_norm)
+
+    # 1. Search built-in featured catalog + 4,450-stock JPX master and merge by relevance score
+    scored_local: List[tuple[int, SearchResult]] = []
+
+    for row in BUILT_IN_CATALOG:
+        sym, name_ja, name_en, m_code, sector, aliases = row
+        if not _matches_market_filter(m_code, market):
+            continue
+        sym_base = sym.split(".")[0].upper()
+        name_ja_n = _norm_text(name_ja)
+        name_en_n = _norm_text(name_en)
+        aliases_n = _norm_text(aliases)
+        haystack = f"{sym.lower()} {name_ja_n} {name_en_n} {aliases_n} {_norm_text(sector)}"
+        score = 0
+        if q_upper == sym.upper() or q_upper == sym_base:
+            score = 104
+        elif name_ja_n == q_norm or (q_compact and _strip_corp_noise(name_ja_n) == q_compact):
+            score = 102
+        elif sym.upper().startswith(q_upper) or sym_base.startswith(q_upper):
+            score = 90
+        elif name_ja_n.startswith(q_norm) or name_en_n.startswith(q_norm):
+            score = 89
+        elif q_norm in name_ja_n or q_norm in name_en_n:
+            score = 80
+        elif q_norm in aliases_n:
+            score = 72
+        elif all(tok in haystack for tok in q_norm.split()):
+            score = 55
+        if score > 0:
+            m = RAKUTEN_MARKETS[m_code]
+            scored_local.append(
+                (
+                    score,
+                    SearchResult(
+                        symbol=sym,
+                        name=name_ja,
+                        name_en=name_en,
+                        market=m_code,
+                        market_label=m["label"],
+                        rakuten_category=m["rakuten_category"],
+                        flag=m["flag"],
+                        sector=sector,
+                        source="catalog",
+                    ),
+                )
+            )
+
+    if _matches_market_filter("JP", market):
+        scored_local.extend(_search_jpx_local(q, limit=limit * 2))
+
+    scored_local.sort(key=lambda x: (-x[0], len(x[1].name), x[1].symbol))
+    for _, item in scored_local:
+        if item.symbol.upper() in seen_symbols:
+            continue
+        seen_symbols.add(item.symbol.upper())
+        results.append(item)
+        if len(results) >= limit:
+            break
+
+    # 2. Live Yahoo!ファイナンス日本 search when query contains Japanese and local matches are few
+    # (Resolves katakana US stocks like クラウドストライク -> CRWD, newly IPO'd JP stocks, etc.)
+    if _has_japanese_chars(q) and len(results) < 5:
+        yjp_results = await _search_yahoo_jp(q, market=market, limit=limit)
+        for item in yjp_results:
+            if item.symbol.upper() in seen_symbols:
+                continue
+            seen_symbols.add(item.symbol.upper())
+            results.append(item)
+            if len(results) >= limit:
+                break
+
+    # 3. Direct ticker candidate if user entered an arbitrary code not yet listed
+    direct = normalize_direct_symbol(q, market)
+    if direct and direct.upper() not in seen_symbols:
+        m_code = detect_market_from_symbol(direct)
+        if _matches_market_filter(m_code, market):
+            cat = get_catalog_entry(direct)
+            m = RAKUTEN_MARKETS.get(m_code, RAKUTEN_MARKETS["US"])
+            seen_symbols.add(direct.upper())
+            results.append(
+                SearchResult(
+                    symbol=direct,
+                    name=cat["name"] if cat else direct,
+                    name_en=cat.get("name_en") if cat else direct,
+                    market=m_code,
+                    market_label=cat["market_label"] if cat else m["label"],
+                    rakuten_category=m["rakuten_category"],
+                    flag=m["flag"],
+                    sector=cat.get("sector") if cat else None,
+                    source="direct",
+                )
+            )
+
+    # 4. Live Yahoo Finance global search (best for English names & US/HK/ASEAN tickers)
+    if not _has_japanese_chars(q) and len(results) < limit:
+        yf_results = await _search_yahoo_finance(q, market=market, limit=limit)
+        for item in yf_results:
+            if item.symbol.upper() in seen_symbols:
+                continue
+            seen_symbols.add(item.symbol.upper())
+            results.append(item)
+            if len(results) >= limit:
+                break
+
+    return results[:limit]
+
+
 async def resolve_query_to_symbol(query: str, market: str = "ALL") -> tuple[str, Optional[Dict[str, Any]]]:
-    """Resolve any company name or ticker code to a canonical Yahoo Finance symbol."""
-    q = query.strip()
+    """Resolve any company name (Japanese or English) or ticker code to a canonical Yahoo Finance symbol."""
+    q = unicodedata.normalize("NFKC", query or "").strip()
     if not q:
         raise ValueError("銘柄コードまたは会社名を入力してください。")
 
-    # Exact catalog match first
-    if q.upper() in CATALOG_BY_SYMBOL:
-        entry = get_catalog_entry(q.upper())
-        return q.upper(), entry
+    # Direct exact catalog/JPX match first
+    entry = get_catalog_entry(q.upper())
+    if entry:
+        return entry["symbol"], entry
 
-    # Direct symbol normalization check
+    # Direct ticker normalization check (e.g., 9301 -> 9301.T, 215A -> 215A.T, NVDA -> NVDA)
     direct = normalize_direct_symbol(q, market)
     if direct:
         entry = get_catalog_entry(direct)
         if entry:
             return direct, entry
-        # If it looks clearly like a ticker code (all ASCII alnum + optional dot/dash)
         if re.match(r"^[A-Za-z0-9\-\.]+$", q):
             return direct, None
 
-    # Otherwise search catalog + Yahoo Finance
+    # Search across all 4 layers (catalog -> 4,450 JPX master -> Yahoo JP -> Yahoo Global)
     matches = await search_stocks(q, market=market, limit=5)
     if matches:
         best = matches[0]
         entry = get_catalog_entry(best.symbol)
         return best.symbol, entry or best.model_dump()
 
-    raise ValueError(f"「{q}」に一致する銘柄が見つかりませんでした。銘柄コード（例: 7203.T / NVDA / 0700.HK）でもお試しください。")
+    raise ValueError(f"「{q}」に一致する銘柄が見つかりませんでした。銘柄コード（例: 9301 / 7203.T / NVDA / 0700.HK）でもお試しください。")

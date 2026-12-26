@@ -1,8 +1,14 @@
-"""Multi-source stock data, financials, price history, news, and optional API integrations."""
+"""Multi-source stock data, financials, price history, news, and optional API integrations.
+
+Uses pure async httpx clients against Yahoo Finance v8 Chart, v10 quoteSummary,
+fundamentals-timeseries, and Search News APIs (zero curl_cffi / SQLite cache dependency),
+making it fast and reliable on serverless containers such as Google Cloud Run.
+"""
 from __future__ import annotations
 
 import asyncio
 import email.utils
+import logging
 import math
 import time
 import urllib.parse
@@ -11,16 +17,30 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import httpx
-import pandas as pd
-import yfinance as yf
+import numpy as np
 
 from .config import CURRENCY_SYMBOLS, RAKUTEN_MARKETS, detect_market_from_symbol, load_settings
 from .market_catalog import get_catalog_entry
-from .models import AnnualTrendPoint, NewsDisclosureItem, PricePoint
+from .models import AnnualTrendPoint, NewsDisclosureItem
 
-# Simple in-memory TTL cache to avoid hammering Yahoo Finance when user tweaks scoring/valuation settings
+logger = logging.getLogger("kabu-tsushinbo.fetcher")
+
+# Simple in-memory TTL cache to avoid redundant upstream calls when tweaking settings
 _CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
 _CACHE_TTL_SEC = 600  # 10 minutes
+
+# Cached Yahoo Finance cookie + crumb for v10 quoteSummary
+_YF_SESSION_LOCK = asyncio.Lock()
+_YF_COOKIES: Dict[str, str] = {}
+_YF_CRUMB: str = ""
+_YF_CRUMB_TS: float = 0.0
+_YF_CRUMB_TTL_SEC = 1800  # 30 minutes
+
+BROWSER_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
+}
 
 POSITIVE_KEYWORDS_JA = [
     "上方修正", "最高益", "増配", "自社株買い", "自己株式", "株式分割", "増収増益",
@@ -60,6 +80,8 @@ DISCLOSURE_KEYWORDS_EN = [
 def _safe_float(val: Any) -> Optional[float]:
     if val is None:
         return None
+    if isinstance(val, dict):
+        val = val.get("raw")
     try:
         f = float(val)
         if math.isnan(f) or math.isinf(f):
@@ -69,108 +91,336 @@ def _safe_float(val: Any) -> Optional[float]:
         return None
 
 
-def _extract_df_row(df: Optional[pd.DataFrame], candidates: List[str]) -> List[tuple[str, float]]:
-    """Extract (year_str, value) pairs sorted oldest->newest from a yfinance financial DataFrame."""
-    if df is None or df.empty:
-        return []
-    index_map = {str(idx).strip().lower(): idx for idx in df.index}
-    matched_key = None
-    for cand in candidates:
-        low = cand.lower()
-        if low in index_map:
-            matched_key = index_map[low]
-            break
-    if matched_key is None:
-        # partial match fallback
-        for cand in candidates:
-            low = cand.lower()
-            for idx_low, orig in index_map.items():
-                if low in idx_low:
-                    matched_key = orig
-                    break
-            if matched_key is not None:
-                break
-    if matched_key is None:
-        return []
+def _raw_val(obj: Optional[Dict[str, Any]], key: str) -> Any:
+    if not isinstance(obj, dict):
+        return None
+    v = obj.get(key)
+    if isinstance(v, dict) and "raw" in v:
+        return v.get("raw")
+    return v
 
-    series = df.loc[matched_key]
-    items: List[tuple[str, float]] = []
-    for col, raw_val in series.items():
-        val = _safe_float(raw_val)
-        if val is None:
+
+async def _ensure_yahoo_crumb(force: bool = False) -> tuple[Dict[str, str], str]:
+    """Acquire and cache Yahoo Finance cookie + crumb using pure httpx."""
+    global _YF_COOKIES, _YF_CRUMB, _YF_CRUMB_TS
+    now = time.time()
+    if not force and _YF_CRUMB and (now - _YF_CRUMB_TS) < _YF_CRUMB_TTL_SEC:
+        return dict(_YF_COOKIES), _YF_CRUMB
+
+    async with _YF_SESSION_LOCK:
+        now = time.time()
+        if not force and _YF_CRUMB and (now - _YF_CRUMB_TS) < _YF_CRUMB_TTL_SEC:
+            return dict(_YF_COOKIES), _YF_CRUMB
+
+        async with httpx.AsyncClient(timeout=10.0, headers=BROWSER_HEADERS, follow_redirects=True) as client:
+            for seed_url in ("https://fc.yahoo.com", "https://finance.yahoo.com"):
+                try:
+                    await client.get(seed_url)
+                    if client.cookies:
+                        break
+                except Exception:
+                    continue
+
+            for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+                try:
+                    r = await client.get(f"https://{host}/v1/test/getcrumb")
+                    if r.status_code == 200 and r.text.strip() and "Too Many Requests" not in r.text:
+                        _YF_COOKIES = dict(client.cookies)
+                        _YF_CRUMB = r.text.strip()
+                        _YF_CRUMB_TS = time.time()
+                        return dict(_YF_COOKIES), _YF_CRUMB
+                except Exception as exc:
+                    logger.warning("Failed to fetch Yahoo crumb from %s: %s", host, exc)
+
+    return dict(_YF_COOKIES), _YF_CRUMB
+
+
+async def _fetch_chart(client: httpx.AsyncClient, symbol: str, range_str: str, interval: str) -> Dict[str, Any]:
+    """Fetch Yahoo Finance v8 chart JSON with query1/query2 failover."""
+    sym_enc = urllib.parse.quote(symbol, safe="")
+    last_err = ""
+    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+        url = f"https://{host}/v8/finance/chart/{sym_enc}"
+        try:
+            r = await client.get(url, params={"range": range_str, "interval": interval, "includePrePost": "false"})
+            if r.status_code == 200:
+                data = r.json()
+                res = (data.get("chart") or {}).get("result") or []
+                if res:
+                    return res[0]
+            last_err = f"HTTP {r.status_code}"
+        except Exception as exc:
+            last_err = str(exc)
+    logger.warning("Chart fetch failed for %s (%s/%s): %s", symbol, range_str, interval, last_err)
+    return {}
+
+
+async def _fetch_quote_summary(symbol: str) -> Dict[str, Any]:
+    """Fetch Yahoo Finance v10 quoteSummary with cookie/crumb auth and auto-refresh on 401/403."""
+    modules = "price,summaryDetail,defaultKeyStatistics,financialData,assetProfile,recommendationTrend"
+    sym_enc = urllib.parse.quote(symbol, safe="")
+
+    for attempt in range(2):
+        cookies, crumb = await _ensure_yahoo_crumb(force=(attempt > 0))
+        if not crumb:
             continue
-        if hasattr(col, "year"):
-            yr = str(col.year)
-        else:
-            yr = str(col)[:4]
-        items.append((yr, val))
-    items.sort(key=lambda x: x[0])
-    return items
+        async with httpx.AsyncClient(
+            timeout=10.0, headers=BROWSER_HEADERS, cookies=cookies, follow_redirects=True
+        ) as client:
+            for host in ("query2.finance.yahoo.com", "query1.finance.yahoo.com"):
+                try:
+                    r = await client.get(
+                        f"https://{host}/v10/finance/quoteSummary/{sym_enc}",
+                        params={"modules": modules, "crumb": crumb},
+                    )
+                    if r.status_code == 200:
+                        res = (r.json().get("quoteSummary") or {}).get("result") or []
+                        if res:
+                            return res[0]
+                    elif r.status_code in (401, 403):
+                        logger.warning("Yahoo quoteSummary %s auth expired (%s), refreshing crumb", symbol, r.status_code)
+                        break
+                    else:
+                        logger.warning("Yahoo quoteSummary %s returned HTTP %s on %s", symbol, r.status_code, host)
+                except Exception as exc:
+                    logger.warning("Yahoo quoteSummary %s error on %s: %s", symbol, host, exc)
+    return {}
 
 
-def _fetch_yfinance_sync(symbol: str) -> Dict[str, Any]:
-    """Blocking yfinance data retrieval executed in a worker thread."""
-    ticker = yf.Ticker(symbol)
+async def _fetch_fundamentals_timeseries(client: httpx.AsyncClient, symbol: str) -> Dict[str, Dict[str, float]]:
+    """Fetch 4-5 years of annual financials from Yahoo fundamentals-timeseries (no crumb required)."""
+    sym_enc = urllib.parse.quote(symbol, safe="")
+    types = ",".join([
+        "annualTotalRevenue",
+        "annualOperatingRevenue",
+        "annualOperatingIncome",
+        "annualEBIT",
+        "annualNetIncome",
+        "annualFreeCashFlow",
+        "annualOperatingCashFlow",
+        "annualStockholdersEquity",
+        "annualCommonStockEquity",
+        "annualTotalAssets",
+        "annualTotalDebt",
+        "annualCashAndCashEquivalents",
+        "annualInterestExpense",
+    ])
+    now = int(time.time())
+    p1 = now - 5 * 365 * 86400
+    parsed: Dict[str, Dict[str, float]] = {}
+
+    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+        try:
+            r = await client.get(
+                f"https://{host}/ws/fundamentals-timeseries/v1/finance/timeseries/{sym_enc}",
+                params={"type": types, "period1": p1, "period2": now},
+            )
+            if r.status_code == 200:
+                results = (r.json().get("timeseries") or {}).get("result") or []
+                for item in results:
+                    meta_types = (item.get("meta") or {}).get("type") or []
+                    if not meta_types:
+                        continue
+                    t_name = meta_types[0]
+                    yr_map: Dict[str, float] = {}
+                    for entry in item.get(t_name) or []:
+                        if not isinstance(entry, dict):
+                            continue
+                        yr = str(entry.get("asOfDate") or "")[:4]
+                        val = _safe_float(entry.get("reportedValue"))
+                        if yr and val is not None:
+                            yr_map[yr] = val
+                    if yr_map:
+                        parsed[t_name] = yr_map
+                return parsed
+        except Exception as exc:
+            logger.warning("fundamentals-timeseries error for %s on %s: %s", symbol, host, exc)
+    return parsed
+
+
+async def _fetch_yahoo_search_news(client: httpx.AsyncClient, symbol: str) -> List[Dict[str, Any]]:
+    """Fetch recent Yahoo Finance news articles via search endpoint (no crumb needed)."""
+    out: List[Dict[str, Any]] = []
     try:
-        info = ticker.info or {}
-    except Exception:
-        info = {}
+        r = await client.get(
+            "https://query2.finance.yahoo.com/v1/finance/search",
+            params={"q": symbol, "quotesCount": 0, "newsCount": 10},
+        )
+        if r.status_code != 200:
+            return out
+        for item in r.json().get("news", [])[:10]:
+            title = (item.get("title") or "").strip()
+            if not title:
+                continue
+            out.append(
+                {
+                    "title": title,
+                    "source": item.get("publisher") or "Yahoo Finance",
+                    "published_at": _normalize_pub_date(item.get("providerPublishTime")),
+                    "url": item.get("link") or f"https://finance.yahoo.com/quote/{symbol}",
+                }
+            )
+    except Exception as exc:
+        logger.warning("Yahoo search news failed for %s: %s", symbol, exc)
+    return out
 
-    # Historical monthly data (4 years so we have 3+ complete annual cycles for seasonality)
-    try:
-        hist_mo = ticker.history(period="4y", interval="1mo", auto_adjust=True)
-    except Exception:
-        hist_mo = pd.DataFrame()
 
-    # Recent daily data (1 year for technical averages/support levels)
-    try:
-        hist_1y = ticker.history(period="1y", interval="1d", auto_adjust=True)
-    except Exception:
-        hist_1y = pd.DataFrame()
+async def _fetch_yahoo_core_async(symbol: str) -> Dict[str, Any]:
+    """Fetch complete price, history, fundamentals, and news from Yahoo Finance via pure async httpx."""
+    async with httpx.AsyncClient(timeout=12.0, headers=BROWSER_HEADERS, follow_redirects=True) as client:
+        chart_4y, chart_1y, qs, ts_map, yf_news = await asyncio.gather(
+            _fetch_chart(client, symbol, "4y", "1mo"),
+            _fetch_chart(client, symbol, "1y", "1d"),
+            _fetch_quote_summary(symbol),
+            _fetch_fundamentals_timeseries(client, symbol),
+            _fetch_yahoo_search_news(client, symbol),
+        )
 
-    # If info lacks current price, populate from history
-    current_price = (
-        _safe_float(info.get("currentPrice"))
-        or _safe_float(info.get("regularMarketPrice"))
-        or _safe_float(info.get("previousClose"))
-    )
-    if current_price is None and not hist_1y.empty:
-        current_price = _safe_float(hist_1y["Close"].dropna().iloc[-1])
-    if current_price is None and not hist_mo.empty:
-        current_price = _safe_float(hist_mo["Close"].dropna().iloc[-1])
+    # Assemble unified `info` dictionary compatible with scoring_engine & valuation_engine
+    price_mod = qs.get("price") or {}
+    sd_mod = qs.get("summaryDetail") or {}
+    ks_mod = qs.get("defaultKeyStatistics") or {}
+    fd_mod = qs.get("financialData") or {}
+    ap_mod = qs.get("assetProfile") or {}
+    chart_meta = chart_1y.get("meta") or chart_4y.get("meta") or {}
+
+    info: Dict[str, Any] = {
+        "longName": _raw_val(price_mod, "longName") or chart_meta.get("longName"),
+        "shortName": _raw_val(price_mod, "shortName") or chart_meta.get("shortName"),
+        "exchange": _raw_val(price_mod, "exchange") or chart_meta.get("exchangeName"),
+        "fullExchangeName": _raw_val(price_mod, "exchangeName") or chart_meta.get("fullExchangeName"),
+        "currency": _raw_val(price_mod, "currency") or chart_meta.get("currency"),
+        "financialCurrency": _raw_val(fd_mod, "financialCurrency") or _raw_val(price_mod, "currency") or chart_meta.get("currency"),
+        "sector": ap_mod.get("sector"),
+        "industry": ap_mod.get("industry"),
+        "longBusinessSummary": ap_mod.get("longBusinessSummary"),
+        "currentPrice": _safe_float(_raw_val(fd_mod, "currentPrice")) or _safe_float(_raw_val(price_mod, "regularMarketPrice")) or _safe_float(chart_meta.get("regularMarketPrice")),
+        "regularMarketPrice": _safe_float(_raw_val(price_mod, "regularMarketPrice")) or _safe_float(chart_meta.get("regularMarketPrice")),
+        "previousClose": _safe_float(_raw_val(sd_mod, "previousClose")) or _safe_float(_raw_val(price_mod, "regularMarketPreviousClose")) or _safe_float(chart_meta.get("chartPreviousClose")),
+        "marketCap": _safe_float(_raw_val(price_mod, "marketCap")) or _safe_float(_raw_val(sd_mod, "marketCap")),
+        "trailingPE": _safe_float(_raw_val(sd_mod, "trailingPE")),
+        "forwardPE": _safe_float(_raw_val(sd_mod, "forwardPE")) or _safe_float(_raw_val(ks_mod, "forwardPE")),
+        "priceToBook": _safe_float(_raw_val(ks_mod, "priceToBook")),
+        "pegRatio": _safe_float(_raw_val(ks_mod, "pegRatio")),
+        "trailingPegRatio": _safe_float(_raw_val(ks_mod, "pegRatio")),
+        "enterpriseToEbitda": _safe_float(_raw_val(ks_mod, "enterpriseToEbitda")),
+        "returnOnEquity": _safe_float(_raw_val(fd_mod, "returnOnEquity")),
+        "returnOnAssets": _safe_float(_raw_val(fd_mod, "returnOnAssets")),
+        "operatingMargins": _safe_float(_raw_val(fd_mod, "operatingMargins")),
+        "profitMargins": _safe_float(_raw_val(fd_mod, "profitMargins")) or _safe_float(_raw_val(ks_mod, "profitMargins")),
+        "revenueGrowth": _safe_float(_raw_val(fd_mod, "revenueGrowth")),
+        "earningsGrowth": _safe_float(_raw_val(fd_mod, "earningsGrowth")),
+        "debtToEquity": _safe_float(_raw_val(fd_mod, "debtToEquity")),
+        "currentRatio": _safe_float(_raw_val(fd_mod, "currentRatio")),
+        "quickRatio": _safe_float(_raw_val(fd_mod, "quickRatio")),
+        "dividendRate": _safe_float(_raw_val(sd_mod, "dividendRate")),
+        "dividendYield": _safe_float(_raw_val(sd_mod, "dividendYield")),
+        "payoutRatio": _safe_float(_raw_val(sd_mod, "payoutRatio")),
+        "trailingEps": _safe_float(_raw_val(ks_mod, "trailingEps")),
+        "forwardEps": _safe_float(_raw_val(ks_mod, "forwardEps")),
+        "bookValue": _safe_float(_raw_val(ks_mod, "bookValue")),
+        "sharesOutstanding": _safe_float(_raw_val(ks_mod, "sharesOutstanding")),
+        "freeCashflow": _safe_float(_raw_val(fd_mod, "freeCashflow")),
+        "operatingCashflow": _safe_float(_raw_val(fd_mod, "operatingCashflow")),
+        "totalCash": _safe_float(_raw_val(fd_mod, "totalCash")),
+        "totalDebt": _safe_float(_raw_val(fd_mod, "totalDebt")),
+        "totalRevenue": _safe_float(_raw_val(fd_mod, "totalRevenue")),
+        "targetMeanPrice": _safe_float(_raw_val(fd_mod, "targetMeanPrice")),
+        "targetLowPrice": _safe_float(_raw_val(fd_mod, "targetLowPrice")),
+        "targetHighPrice": _safe_float(_raw_val(fd_mod, "targetHighPrice")),
+        "recommendationKey": _raw_val(fd_mod, "recommendationKey"),
+        "recommendationMean": _safe_float(_raw_val(fd_mod, "recommendationMean")),
+        "numberOfAnalystOpinions": _raw_val(fd_mod, "numberOfAnalystOpinions"),
+        "fiftyTwoWeekHigh": _safe_float(_raw_val(sd_mod, "fiftyTwoWeekHigh")) or _safe_float(chart_meta.get("fiftyTwoWeekHigh")),
+        "fiftyTwoWeekLow": _safe_float(_raw_val(sd_mod, "fiftyTwoWeekLow")) or _safe_float(chart_meta.get("fiftyTwoWeekLow")),
+        "fiftyDayAverage": _safe_float(_raw_val(sd_mod, "fiftyDayAverage")),
+        "twoHundredDayAverage": _safe_float(_raw_val(sd_mod, "twoHundredDayAverage")),
+    }
+
+    # Parse 4-year monthly close/volume series
+    monthly_series: List[Dict[str, Any]] = []
+    mo_timestamps = chart_4y.get("timestamp") or []
+    mo_quote = ((chart_4y.get("indicators") or {}).get("quote") or [{}])[0]
+    mo_adj = ((chart_4y.get("indicators") or {}).get("adjclose") or [{}])[0].get("adjclose") or []
+    mo_closes = mo_adj if len(mo_adj) == len(mo_timestamps) else (mo_quote.get("close") or [])
+    mo_vols = mo_quote.get("volume") or []
+    for idx, ts in enumerate(mo_timestamps):
+        c = _safe_float(mo_closes[idx]) if idx < len(mo_closes) else None
+        if c is None and idx < len(mo_quote.get("close") or []):
+            c = _safe_float(mo_quote["close"][idx])
+        if c is None or c <= 0:
+            continue
+        dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+        vol = _safe_float(mo_vols[idx]) if idx < len(mo_vols) else None
+        monthly_series.append(
+            {
+                "date": dt.strftime("%Y-%m-%d"),
+                "year": dt.year,
+                "month": dt.month,
+                "close": round(c, 4),
+                "volume": vol,
+            }
+        )
+
+    # Parse 1-year daily closes for technicals & price fallback
+    daily_closes: List[float] = []
+    d_quote = ((chart_1y.get("indicators") or {}).get("quote") or [{}])[0]
+    for raw_c in d_quote.get("close") or []:
+        c = _safe_float(raw_c)
+        if c is not None and c > 0:
+            daily_closes.append(c)
+
+    current_price = info.get("currentPrice") or info.get("regularMarketPrice")
+    if current_price is None and daily_closes:
+        current_price = daily_closes[-1]
+    if current_price is None and monthly_series:
+        current_price = monthly_series[-1]["close"]
 
     if current_price is None:
         raise ValueError(f"銘柄「{symbol}」の株価データを取得できませんでした。銘柄コードをご確認ください。")
 
-    previous_close = _safe_float(info.get("previousClose")) or _safe_float(info.get("regularMarketPreviousClose"))
-    if previous_close is None and len(hist_1y) >= 2:
-        previous_close = _safe_float(hist_1y["Close"].dropna().iloc[-2])
+    previous_close = info.get("previousClose")
+    if previous_close is None and len(daily_closes) >= 2:
+        previous_close = daily_closes[-2]
 
-    # Financial statements (annual)
-    try:
-        income_stmt = ticker.income_stmt
-    except Exception:
-        income_stmt = pd.DataFrame()
-    try:
-        balance_sheet = ticker.balance_sheet
-    except Exception:
-        balance_sheet = pd.DataFrame()
-    try:
-        cashflow = ticker.cashflow
-    except Exception:
-        cashflow = pd.DataFrame()
+    # Technical indicators from 1y daily closes
+    tech: Dict[str, Optional[float]] = {
+        "sma_50": info.get("fiftyDayAverage"),
+        "sma_200": info.get("twoHundredDayAverage"),
+        "high_52w": info.get("fiftyTwoWeekHigh"),
+        "low_52w": info.get("fiftyTwoWeekLow"),
+        "rsi_14": None,
+        "volatility_annual_pct": None,
+    }
+    if len(daily_closes) >= 20:
+        arr = np.array(daily_closes, dtype=float)
+        if len(arr) >= 50 and tech["sma_50"] is None:
+            tech["sma_50"] = round(float(np.mean(arr[-50:])), 4)
+        if len(arr) >= 200 and tech["sma_200"] is None:
+            tech["sma_200"] = round(float(np.mean(arr[-200:])), 4)
+        tech["high_52w"] = tech["high_52w"] or round(float(np.max(arr)), 4)
+        tech["low_52w"] = tech["low_52w"] or round(float(np.min(arr)), 4)
+        deltas = np.diff(arr)
+        if len(deltas) >= 14:
+            recent = deltas[-14:]
+            gain = float(np.mean(np.clip(recent, 0, None)))
+            loss = float(np.mean(np.clip(-recent, 0, None)))
+            tech["rsi_14"] = 100.0 if loss == 0 else round(100.0 - (100.0 / (1.0 + gain / loss)), 1)
+        rets = deltas / arr[:-1]
+        if len(rets) >= 20:
+            tech["volatility_annual_pct"] = round(float(np.std(rets) * math.sqrt(252) * 100.0), 1)
 
-    # Extract annual trends
-    rev_rows = dict(_extract_df_row(income_stmt, ["Total Revenue", "Operating Revenue", "Revenue"]))
-    op_rows = dict(_extract_df_row(income_stmt, ["Operating Income", "EBIT", "Operating Profit"]))
-    net_rows = dict(_extract_df_row(income_stmt, ["Net Income", "Net Income Common Stockholders"]))
-    fcf_rows = dict(_extract_df_row(cashflow, ["Free Cash Flow"]))
-    ocf_rows = dict(_extract_df_row(cashflow, ["Operating Cash Flow", "Cash Flow From Continuing Operating Activities"]))
-    int_rows = dict(_extract_df_row(income_stmt, ["Interest Expense", "Interest Expense Non Operating"]))
-    equity_rows = dict(_extract_df_row(balance_sheet, ["Stockholders Equity", "Common Stock Equity", "Total Equity Gross Minority Interest"]))
-    assets_rows = dict(_extract_df_row(balance_sheet, ["Total Assets"]))
-    debt_rows = dict(_extract_df_row(balance_sheet, ["Total Debt", "Long Term Debt And Capital Lease Obligation"]))
-    cash_rows = dict(_extract_df_row(balance_sheet, ["Cash And Cash Equivalents", "Cash Cash Equivalents And Short Term Investments"]))
+    # Annual trends & derived financial ratios from fundamentals-timeseries
+    rev_rows = ts_map.get("annualTotalRevenue") or ts_map.get("annualOperatingRevenue") or {}
+    op_rows = ts_map.get("annualOperatingIncome") or ts_map.get("annualEBIT") or {}
+    net_rows = ts_map.get("annualNetIncome") or {}
+    fcf_rows = ts_map.get("annualFreeCashFlow") or {}
+    ocf_rows = ts_map.get("annualOperatingCashFlow") or {}
+    int_rows = ts_map.get("annualInterestExpense") or {}
+    equity_rows = ts_map.get("annualStockholdersEquity") or ts_map.get("annualCommonStockEquity") or {}
+    assets_rows = ts_map.get("annualTotalAssets") or {}
+    debt_rows = ts_map.get("annualTotalDebt") or {}
+    cash_rows = ts_map.get("annualCashAndCashEquivalents") or {}
 
     all_years = sorted(set(rev_rows.keys()) | set(op_rows.keys()) | set(net_rows.keys()) | set(fcf_rows.keys()))
     annual_trends: List[AnnualTrendPoint] = []
@@ -179,7 +429,7 @@ def _fetch_yfinance_sync(symbol: str) -> Dict[str, Any]:
         op = op_rows.get(yr)
         net = net_rows.get(yr)
         fcf = fcf_rows.get(yr)
-        op_margin = round((op / rev) * 100, 2) if (rev and op is not None and rev > 0) else None
+        op_margin = round((op / rev) * 100.0, 2) if (rev and op is not None and rev > 0) else None
         annual_trends.append(
             AnnualTrendPoint(
                 year=yr,
@@ -191,14 +441,13 @@ def _fetch_yfinance_sync(symbol: str) -> Dict[str, Any]:
             )
         )
 
-    # Derived financial ratios when Yahoo info omits them (common on JP/ASEAN stocks)
     derived: Dict[str, Optional[float]] = {}
     if equity_rows and assets_rows:
         latest_eq_yr = max(equity_rows.keys())
         eq_val = equity_rows.get(latest_eq_yr)
-        as_val = assets_rows.get(latest_eq_yr) or (assets_rows[max(assets_rows.keys())] if assets_rows else None)
+        as_val = assets_rows.get(latest_eq_yr) or assets_rows[max(assets_rows.keys())]
         if eq_val is not None and as_val and as_val > 0:
-            derived["equity_ratio_pct"] = round((eq_val / as_val) * 100, 2)
+            derived["equity_ratio_pct"] = round((eq_val / as_val) * 100.0, 2)
 
     if op_rows and int_rows:
         latest_op = op_rows[max(op_rows.keys())]
@@ -217,16 +466,14 @@ def _fetch_yfinance_sync(symbol: str) -> Dict[str, Any]:
     if equity_rows:
         derived["latest_equity"] = equity_rows[max(equity_rows.keys())]
 
-    # Revenue CAGR (up to 3 years)
     rev_sorted = sorted(rev_rows.items())
     if len(rev_sorted) >= 2:
         y0_val = rev_sorted[0][1]
         yn_val = rev_sorted[-1][1]
         span = max(1, len(rev_sorted) - 1)
         if y0_val > 0 and yn_val > 0:
-            derived["revenue_cagr_pct"] = round(((yn_val / y0_val) ** (1.0 / span) - 1.0) * 100, 2)
+            derived["revenue_cagr_pct"] = round(((yn_val / y0_val) ** (1.0 / span) - 1.0) * 100.0, 2)
 
-    # Consecutive revenue & profit growth count
     rev_growth_streak = 0
     for i in range(len(rev_sorted) - 1, 0, -1):
         if rev_sorted[i][1] > rev_sorted[i - 1][1]:
@@ -234,90 +481,6 @@ def _fetch_yfinance_sync(symbol: str) -> Dict[str, Any]:
         else:
             break
     derived["rev_growth_streak"] = float(rev_growth_streak)
-
-    # Technical indicators from 1y daily history
-    tech: Dict[str, Optional[float]] = {
-        "sma_50": _safe_float(info.get("fiftyDayAverage")),
-        "sma_200": _safe_float(info.get("twoHundredDayAverage")),
-        "high_52w": _safe_float(info.get("fiftyTwoWeekHigh")),
-        "low_52w": _safe_float(info.get("fiftyTwoWeekLow")),
-        "rsi_14": None,
-        "volatility_annual_pct": None,
-    }
-    if not hist_1y.empty and "Close" in hist_1y:
-        closes = hist_1y["Close"].dropna()
-        if len(closes) >= 50 and tech["sma_50"] is None:
-            tech["sma_50"] = round(float(closes.tail(50).mean()), 4)
-        if len(closes) >= 200 and tech["sma_200"] is None:
-            tech["sma_200"] = round(float(closes.tail(200).mean()), 4)
-        if len(closes) >= 20:
-            tech["high_52w"] = tech["high_52w"] or round(float(closes.max()), 4)
-            tech["low_52w"] = tech["low_52w"] or round(float(closes.min()), 4)
-            # 14-day RSI
-            delta = closes.diff().dropna()
-            if len(delta) >= 14:
-                gain = delta.clip(lower=0).tail(14).mean()
-                loss = (-delta.clip(upper=0)).tail(14).mean()
-                if loss == 0:
-                    tech["rsi_14"] = 100.0
-                else:
-                    rs = gain / loss
-                    tech["rsi_14"] = round(float(100 - (100 / (1 + rs))), 1)
-            daily_ret = closes.pct_change().dropna()
-            if len(daily_ret) >= 20:
-                tech["volatility_annual_pct"] = round(float(daily_ret.std() * math.sqrt(252) * 100), 1)
-
-    # Monthly price series for seasonality & 3-year chart
-    monthly_series: List[Dict[str, Any]] = []
-    if not hist_mo.empty and "Close" in hist_mo:
-        for idx, row in hist_mo.iterrows():
-            c = _safe_float(row.get("Close"))
-            if c is None:
-                continue
-            dt = idx.to_pydatetime() if hasattr(idx, "to_pydatetime") else idx
-            monthly_series.append(
-                {
-                    "date": dt.strftime("%Y-%m-%d"),
-                    "year": dt.year,
-                    "month": dt.month,
-                    "close": round(c, 4),
-                    "volume": _safe_float(row.get("Volume")),
-                }
-            )
-
-    # Yahoo Finance native news
-    yf_news: List[Dict[str, Any]] = []
-    try:
-        raw_news = ticker.news or []
-        for item in raw_news[:12]:
-            content = item.get("content") if isinstance(item.get("content"), dict) else item
-            title = content.get("title") or item.get("title") or ""
-            if not title:
-                continue
-            provider = ""
-            if isinstance(content.get("provider"), dict):
-                provider = content["provider"].get("displayName", "Yahoo Finance")
-            else:
-                provider = item.get("publisher") or "Yahoo Finance"
-            url = ""
-            if isinstance(content.get("canonicalUrl"), dict):
-                url = content["canonicalUrl"].get("url", "")
-            elif isinstance(content.get("clickThroughUrl"), dict):
-                url = content["clickThroughUrl"].get("url", "")
-            else:
-                url = item.get("link", "")
-            pub_raw = content.get("pubDate") or item.get("providerPublishTime")
-            pub_str = _normalize_pub_date(pub_raw)
-            yf_news.append(
-                {
-                    "title": title,
-                    "source": provider,
-                    "published_at": pub_str,
-                    "url": url or f"https://finance.yahoo.com/quote/{symbol}",
-                }
-            )
-    except Exception:
-        pass
 
     return {
         "symbol": symbol,
@@ -339,13 +502,11 @@ def _normalize_pub_date(val: Any) -> str:
         return datetime.fromtimestamp(val, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
     s = str(val).strip()
     try:
-        # RFC 2822 (RSS)
         parsed = email.utils.parsedate_to_datetime(s)
         return parsed.strftime("%Y-%m-%d %H:%M")
     except Exception:
         pass
     try:
-        # ISO 8601
         parsed = datetime.fromisoformat(s.replace("Z", "+00:00"))
         return parsed.strftime("%Y-%m-%d %H:%M")
     except Exception:
@@ -394,10 +555,9 @@ async def _fetch_google_news_rss(query: str, lang: str = "ja", gl: str = "JP", m
     q_enc = urllib.parse.quote(query)
     ceid = f"{gl}:{lang}"
     url = f"https://news.google.com/rss/search?q={q_enc}&hl={lang}&gl={gl}&ceid={ceid}"
-    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}
     items: List[NewsDisclosureItem] = []
     try:
-        async with httpx.AsyncClient(timeout=5.0, headers=headers, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=5.0, headers=BROWSER_HEADERS, follow_redirects=True) as client:
             resp = await client.get(url)
             if resp.status_code != 200:
                 return items
@@ -408,7 +568,6 @@ async def _fetch_google_news_rss(query: str, lang: str = "ja", gl: str = "JP", m
                 pub = _normalize_pub_date(elem.findtext("pubDate"))
                 src_el = elem.find("source")
                 source = (src_el.text.strip() if src_el is not None and src_el.text else "Google News")
-                # Remove trailing " - Source" from Google News titles
                 if " - " in title and title.endswith(source):
                     title = title[: -(len(source) + 3)].strip()
                 if title:
@@ -494,7 +653,6 @@ async def _fetch_edinet_enrichment(symbol: str, ds_cfg: Dict[str, Any]) -> Dict[
     disclosures: List[NewsDisclosureItem] = []
     try:
         async with httpx.AsyncClient(timeout=6.0) as client:
-            # Check recent business days (last 10 days) for filings matching secCode
             today = datetime.now(timezone.utc).date()
             for offset in range(0, 7):
                 d_str = (today - timedelta(days=offset)).isoformat()
@@ -653,8 +811,8 @@ async def fetch_stock_bundle(
         if now - ts < _CACHE_TTL_SEC:
             return cached
 
-    # 1. Core yfinance fetch in worker thread
-    core = await asyncio.to_thread(_fetch_yfinance_sync, sym)
+    # 1. Core pure-httpx Yahoo Finance fetch
+    core = await _fetch_yahoo_core_async(sym)
     info = core["info"]
     catalog_entry = get_catalog_entry(sym)
 
@@ -682,7 +840,6 @@ async def fetch_stock_bundle(
             q_ja = f'"{name_ja}" OR "{code_num}" 株 OR 決算 OR 適時開示'
             tasks.append(_fetch_google_news_rss(q_ja, lang="ja", gl="JP", max_items=10))
         else:
-            # Fetch Japanese news if known Japanese name exists + English news
             q_en = f'"{name_en}" OR {sym} stock OR earnings'
             tasks.append(_fetch_google_news_rss(q_en, lang="en", gl=market_meta["news_gl"], max_items=8))
             if catalog_entry and catalog_entry["name"] != name_en:
@@ -718,7 +875,6 @@ async def fetch_stock_bundle(
     if google_news_added:
         data_sources_used.append("Google News RSS (ニュース・適時開示話題)")
 
-    # Deduplicate news by normalized title
     dedup_news: List[NewsDisclosureItem] = []
     seen_titles: set[str] = set()
     for item in news_items:

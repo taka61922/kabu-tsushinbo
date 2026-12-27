@@ -371,6 +371,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "data_sources": {
         "use_google_news": True,
         "use_yahoo_news": True,
+        "jquants_api_key": "",
         "jquants_refresh_token": "",
         "jquants_email": "",
         "jquants_password": "",
@@ -481,6 +482,7 @@ def get_public_settings() -> Dict[str, Any]:
     s = load_settings()
     ds = dict(s.get("data_sources", {}))
     secret_fields = [
+        "jquants_api_key",
         "jquants_refresh_token",
         "jquants_password",
         "edinet_api_key",

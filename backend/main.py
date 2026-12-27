@@ -340,6 +340,7 @@ async def api_update_settings(
         clean_ds: Dict[str, Any] = {}
         for k, v in req.data_sources.items():
             if isinstance(v, str) and "*" in v and k in (
+                "jquants_api_key",
                 "jquants_refresh_token",
                 "jquants_password",
                 "edinet_api_key",

@@ -1614,8 +1614,9 @@
     const flags = s.data_source_status || {};
     $("set-ds-yfnews").checked = ds.use_yahoo_news !== false;
     $("set-ds-gnews").checked = ds.use_google_news !== false;
-    $("set-jquants-token").value = ds.jquants_refresh_token || "";
-    $("set-jquants-email").value = ds.jquants_email || "";
+    if ($("set-jquants-apikey")) {
+      $("set-jquants-apikey").value = ds.jquants_api_key || ds.jquants_refresh_token || "";
+    }
     $("set-edinet-key").value = ds.edinet_api_key || "";
     $("set-finnhub-key").value = ds.finnhub_api_key || "";
     $("set-av-key").value = ds.alpha_vantage_api_key || "";
@@ -1626,7 +1627,7 @@
       el.textContent = isSet ? "設定済" : "未設定";
       el.classList.toggle("configured", Boolean(isSet));
     };
-    setBadge("badge-jquants", flags.jquants_refresh_token_set || Boolean(ds.jquants_email));
+    setBadge("badge-jquants", flags.jquants_api_key_set || flags.jquants_refresh_token_set);
     setBadge("badge-edinet", flags.edinet_api_key_set);
     setBadge("badge-finnhub", flags.finnhub_api_key_set);
     setBadge("badge-alpha", flags.alpha_vantage_api_key_set);
@@ -1688,8 +1689,7 @@
       data_sources: {
         use_yahoo_news: $("set-ds-yfnews").checked,
         use_google_news: $("set-ds-gnews").checked,
-        jquants_refresh_token: $("set-jquants-token").value.trim(),
-        jquants_email: $("set-jquants-email").value.trim(),
+        jquants_api_key: $("set-jquants-apikey") ? $("set-jquants-apikey").value.trim() : "",
         edinet_api_key: $("set-edinet-key").value.trim(),
         finnhub_api_key: $("set-finnhub-key").value.trim(),
         alpha_vantage_api_key: $("set-av-key").value.trim(),
@@ -1860,8 +1860,7 @@
           method: "PUT",
           body: JSON.stringify({
             data_sources: {
-              jquants_refresh_token: $("set-jquants-token").value.trim(),
-              jquants_email: $("set-jquants-email").value.trim(),
+              jquants_api_key: $("set-jquants-apikey") ? $("set-jquants-apikey").value.trim() : "",
               edinet_api_key: $("set-edinet-key").value.trim(),
               finnhub_api_key: $("set-finnhub-key").value.trim(),
               alpha_vantage_api_key: $("set-av-key").value.trim(),

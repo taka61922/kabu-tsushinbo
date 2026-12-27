@@ -412,21 +412,15 @@
             <div class="api-card">
               <div class="api-card-head">
                 <div>
-                  <strong>J-Quants API（日本取引所グループ公式）</strong>
+                  <strong>J-Quants API V2（日本取引所グループ公式）</strong>
                   <span class="api-badge" id="badge-jquants">未設定</span>
                 </div>
                 <button class="btn-mini" data-test-api="jquants" type="button">接続テスト</button>
               </div>
-              <p class="api-desc">日本株の最新決算短信サマリー・公式業績予想を補強します。</p>
-              <div class="field-grid-2">
-                <div class="field-box">
-                  <label for="set-jquants-token">リフレッシュトークン</label>
-                  <input type="password" id="set-jquants-token" placeholder="任意: J-Quants Refresh Token" />
-                </div>
-                <div class="field-box">
-                  <label for="set-jquants-email">または メールアドレス</label>
-                  <input type="email" id="set-jquants-email" placeholder="任意: 登録メール" />
-                </div>
+              <p class="api-desc">日本株の東証公式決算短信サマリー・業績予想を補強します（ダッシュボード発行の <code>x-api-key</code> 方式・V2対応）。</p>
+              <div class="field-box">
+                <label for="set-jquants-apikey">APIキー（V2 / x-api-key）</label>
+                <input type="password" id="set-jquants-apikey" placeholder="任意: J-Quants ダッシュボードで発行した API Key" />
               </div>
               <div class="api-test-msg" id="test-msg-jquants"></div>
             </div>

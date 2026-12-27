@@ -614,11 +614,9 @@ async def _fetch_google_news_rss(query: str, lang: str = "ja", gl: str = "JP", m
 
 
 async def _fetch_jquants_enrichment(symbol: str, ds_cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """Optional J-Quants API enrichment for Japanese equities (official TSE statements & forecasts)."""
-    refresh_token = (ds_cfg.get("jquants_refresh_token") or "").strip()
-    email_addr = (ds_cfg.get("jquants_email") or "").strip()
-    password = (ds_cfg.get("jquants_password") or "").strip()
-    if not refresh_token and not (email_addr and password):
+    """Optional J-Quants API V2 enrichment for Japanese equities (x-api-key auth)."""
+    api_key = (ds_cfg.get("jquants_api_key") or ds_cfg.get("jquants_refresh_token") or "").strip()
+    if not api_key:
         return {}
 
     code = symbol.split(".")[0].upper()
@@ -626,56 +624,52 @@ async def _fetch_jquants_enrichment(symbol: str, ds_cfg: Dict[str, Any]) -> Dict
         return {}
 
     result: Dict[str, Any] = {}
+    headers = {"x-api-key": api_key}
     try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            if not refresh_token:
-                r_auth = await client.post(
-                    "https://api.jquants.com/v1/token/auth_user",
-                    json={"mailaddress": email_addr, "password": password},
-                )
-                if r_auth.status_code == 200:
-                    refresh_token = r_auth.json().get("refreshToken", "")
-            if not refresh_token:
-                return {}
-
-            r_id = await client.post(
-                "https://api.jquants.com/v1/token/auth_refresh",
-                params={"refreshtoken": refresh_token},
-            )
-            if r_id.status_code != 200:
-                return {}
-            id_token = r_id.json().get("idToken")
-            if not id_token:
-                return {}
-
-            headers = {"Authorization": f"Bearer {id_token}"}
+        async with httpx.AsyncClient(timeout=8.0, headers=headers) as client:
             r_fins = await client.get(
-                "https://api.jquants.com/v1/fins/statements",
+                "https://api.jquants.com/v2/fins/summary",
                 params={"code": code},
-                headers=headers,
             )
             if r_fins.status_code == 200:
-                stmts = r_fins.json().get("statements", [])
+                payload = r_fins.json()
+                stmts = payload.get("data") or payload.get("statements") or []
                 if stmts:
                     latest = stmts[-1]
-                    result["source_used"] = "J-Quants API (東証公式決算短信)"
+                    result["source_used"] = "J-Quants API V2 (東証公式決算短信)"
                     result["latest_statement"] = latest
-                    disc_date = latest.get("DisclosedDate", "")
-                    doc_type = latest.get("TypeOfDocument", "決算短信")
-                    fc_op = latest.get("ForecastOperatingProfit")
-                    title = f"【東証公式開示】{doc_type}（{disc_date}）"
+                    disc_date = latest.get("DiscDate") or latest.get("DisclosedDate") or ""
+                    doc_type = latest.get("DocType") or latest.get("TypeOfDocument") or "決算短信"
+                    fc_op = latest.get("FOP") or latest.get("ForecastOperatingProfit") or ""
+                    sales = latest.get("Sales") or latest.get("NetSales") or ""
+                    op = latest.get("OP") or latest.get("OperatingProfit") or ""
+                    parts = [f"【東証公式開示】{doc_type}（{disc_date}）"]
+                    if sales:
+                        try:
+                            parts.append(f"売上 {float(sales) / 1e8:,.0f}億円")
+                        except Exception:
+                            pass
+                    if op:
+                        try:
+                            parts.append(f"営業利益 {float(op) / 1e8:,.0f}億円")
+                        except Exception:
+                            pass
                     if fc_op:
-                        title += f" / 予想営業利益: {fc_op}"
+                        try:
+                            parts.append(f"通期予想営業利益 {float(fc_op) / 1e8:,.0f}億円")
+                        except Exception:
+                            pass
                     result["disclosures"] = [
                         classify_news_item(
-                            title=title,
-                            source="J-Quants (東証公式)",
+                            title=" / ".join(parts),
+                            source="J-Quants V2 (東証公式)",
                             published_at=disc_date or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
                             url="https://jpx-jquants.com/",
                             default_category="disclosure",
                         )
                     ]
-    except Exception:
+    except Exception as exc:
+        logger.warning("J-Quants V2 fetch error for %s: %s", symbol, exc)
         return {}
     return result
 
@@ -767,26 +761,22 @@ async def test_external_api_connection(provider: str, ds_cfg: Dict[str, Any]) ->
     try:
         async with httpx.AsyncClient(timeout=6.0) as client:
             if provider == "jquants":
-                refresh_token = (ds_cfg.get("jquants_refresh_token") or "").strip()
-                email_addr = (ds_cfg.get("jquants_email") or "").strip()
-                password = (ds_cfg.get("jquants_password") or "").strip()
-                if not refresh_token and (email_addr and password):
-                    r = await client.post(
-                        "https://api.jquants.com/v1/token/auth_user",
-                        json={"mailaddress": email_addr, "password": password},
-                    )
-                    if r.status_code != 200:
-                        return {"ok": False, "message": f"J-Quants認証失敗 (HTTP {r.status_code})"}
-                    refresh_token = r.json().get("refreshToken", "")
-                if not refresh_token:
-                    return {"ok": False, "message": "リフレッシュトークンまたはメール・パスワードが未設定です"}
-                r2 = await client.post(
-                    "https://api.jquants.com/v1/token/auth_refresh",
-                    params={"refreshtoken": refresh_token},
+                api_key = (ds_cfg.get("jquants_api_key") or ds_cfg.get("jquants_refresh_token") or "").strip()
+                if not api_key:
+                    return {"ok": False, "message": "J-Quants APIキー（V2）が未設定です"}
+                r = await client.get(
+                    "https://api.jquants.com/v2/equities/master",
+                    params={"code": "7203"},
+                    headers={"x-api-key": api_key},
                 )
-                if r2.status_code == 200 and r2.json().get("idToken"):
-                    return {"ok": True, "message": "J-Quants API 接続成功（IDトークン取得済み）"}
-                return {"ok": False, "message": f"J-Quantsトークン更新失敗 (HTTP {r2.status_code})"}
+                if r.status_code == 200:
+                    data = r.json().get("data") or []
+                    sample_name = data[0].get("CoName") if data and isinstance(data[0], dict) else ""
+                    suffix = f"（取得テスト: {sample_name}）" if sample_name else ""
+                    return {"ok": True, "message": f"J-Quants API V2 接続成功{suffix}"}
+                if r.status_code in (401, 403):
+                    return {"ok": False, "message": f"J-Quants API V2 認証エラー (HTTP {r.status_code}) — ダッシュボード発行のAPIキーをご確認ください"}
+                return {"ok": False, "message": f"J-Quants API V2 接続失敗 (HTTP {r.status_code})"}
 
             if provider == "edinet":
                 key = (ds_cfg.get("edinet_api_key") or "").strip()
@@ -838,7 +828,7 @@ async def fetch_stock_bundle(
     ds_cfg = eff_settings.get("data_sources", {})
     has_custom_api = any(
         bool((ds_cfg.get(k) or "").strip())
-        for k in ("jquants_refresh_token", "jquants_email", "edinet_api_key", "finnhub_api_key", "alpha_vantage_api_key")
+        for k in ("jquants_api_key", "jquants_refresh_token", "jquants_email", "edinet_api_key", "finnhub_api_key", "alpha_vantage_api_key")
     )
     cache_key = sym if not has_custom_api else f"{sym}::custom"
     now = time.time()

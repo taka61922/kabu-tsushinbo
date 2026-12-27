@@ -178,6 +178,7 @@ def mask_user_settings(settings_dict: Dict[str, Any]) -> Dict[str, Any]:
     s = _deep_merge(DEFAULT_SETTINGS, settings_dict or {})
     ds = dict(s.get("data_sources", {}))
     secret_fields = [
+        "jquants_api_key",
         "jquants_refresh_token",
         "jquants_password",
         "edinet_api_key",

@@ -78,6 +78,7 @@
 
       <nav class="main-nav" aria-label="メインナビゲーション">
         <button class="nav-tab active" id="nav-tab-report" data-view="report" type="button">通信簿分析</button>
+        <button class="nav-tab" id="nav-tab-market" data-view="market" type="button">マーケット概況</button>
         <button class="nav-tab" id="nav-tab-scanner" data-view="scanner" type="button">
           一括スキャン <span class="nav-count" id="watchlist-count-badge">0</span>
         </button>
@@ -197,7 +198,19 @@
       </article>
     </section>
 
-    <!-- VIEW 2: Watchlist & Batch Scanner -->
+    <!-- VIEW 2: Market Overview (JPX Official Free Data + Global Indices, 3h-6h Server Cached) -->
+    <section id="view-market" class="view-pane hidden" aria-label="マーケット概況（JPX公式・主要指数）">
+      <div id="market-loading" class="loading-panel hidden">
+        <div class="loading-spinner"></div>
+        <div class="loading-text-group">
+          <p class="loading-title">JPX公式データ・主要市場指数を読み込み中...</p>
+          <p class="loading-sub">サーバー側で3〜6時間キャッシュされるため、2回目以降は瞬時に表示されます</p>
+        </div>
+      </div>
+      <div id="market-overview-content" class="report-content"></div>
+    </section>
+
+    <!-- VIEW 3: Watchlist & Batch Scanner -->
     <section id="view-scanner" class="view-pane hidden" aria-label="ウォッチリスト一括スキャン">
       <div class="panel-card">
         <div class="panel-head-row">

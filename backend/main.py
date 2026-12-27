@@ -31,6 +31,7 @@ from .firebase_service import (
     save_user_settings,
     save_user_watchlist,
 )
+from .jpx_market_data import get_major_indices_ohlc, get_market_overview, get_stock_jpx_context
 from .market_catalog import get_jpx_master_info, refresh_jpx_master, resolve_query_to_symbol, search_stocks
 from .models import (
     AnnualTrendPoint,
@@ -77,6 +78,31 @@ async def build_report_card(
     symbol, _ = await resolve_query_to_symbol(query_or_symbol, market=market)
     bundle = await fetch_stock_bundle(symbol, force_refresh=force_refresh, settings=user_settings)
 
+    jpx_ctx, indices = await asyncio.gather(
+        get_stock_jpx_context(bundle["symbol"], bundle["market"]),
+        get_major_indices_ohlc(),
+        return_exceptions=True,
+    )
+    if isinstance(jpx_ctx, Exception) or not isinstance(jpx_ctx, dict):
+        jpx_ctx = {}
+    if isinstance(indices, Exception) or not isinstance(indices, list):
+        indices = []
+
+    # Benchmark 1-year return comparison (Nikkei 225 for JP, S&P500 for US/Global, Hang Seng for HK, STOXX50 for EU)
+    bench_sym = "^N225" if bundle["market"] == "JP" else ("^HSI" if bundle["market"] == "HK" else ("^STOXX50E" if bundle["market"] == "EU" else "^GSPC"))
+    bench_item = next((x for x in indices if x.get("symbol") == bench_sym), None)
+    stock_1y = (bundle.get("technical") or {}).get("return_1y_pct")
+    benchmark_comparison: Dict[str, Any] = {}
+    if bench_item and stock_1y is not None:
+        b_ret = bench_item.get("return_1y_pct")
+        benchmark_comparison = {
+            "benchmark_symbol": bench_item["symbol"],
+            "benchmark_label": bench_item["label"],
+            "stock_return_1y_pct": stock_1y,
+            "benchmark_return_1y_pct": b_ret,
+            "alpha_1y_pct": round(stock_1y - b_ret, 1) if b_ret is not None else None,
+        }
+
     score_res = compute_report_card(bundle, user_settings)
     valuation = compute_buy_verdict(bundle, user_settings, score_res["overall_score"])
     seasonality = compute_seasonality(bundle["monthly_series"], user_settings)
@@ -95,6 +121,10 @@ async def build_report_card(
         PricePoint(date=p["date"], close=p["close"], volume=p.get("volume"))
         for p in bundle["monthly_series"][-38:]
     ]
+
+    sources_used = list(bundle["data_sources_used"])
+    if jpx_ctx.get("earnings_schedule") or jpx_ctx.get("short_positions"):
+        sources_used.append("JPX公式公開データ（決算予定・空売り残高・3〜6hキャッシュ）")
 
     return ReportCardResponse(
         symbol=bundle["symbol"],
@@ -115,7 +145,7 @@ async def build_report_card(
         market_cap=mcap,
         market_cap_formatted=mcap_fmt,
         generated_at=datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M"),
-        data_sources_used=bundle["data_sources_used"],
+        data_sources_used=sources_used,
         overall_score=score_res["overall_score"],
         overall_grade=score_res["overall_grade"],
         overall_rating_5=score_res["overall_rating_5"],
@@ -129,6 +159,9 @@ async def build_report_card(
         price_history_3y=price_history,
         news_disclosures=[NewsDisclosureItem(**n) for n in bundle["news_disclosures"]],
         company_summary=info.get("longBusinessSummary"),
+        latest_ohlc=bundle.get("latest_ohlc") or {},
+        jpx_context=jpx_ctx,
+        benchmark_comparison=benchmark_comparison,
     )
 
 
@@ -164,6 +197,12 @@ async def api_me(user: AuthUser = Depends(get_current_user_allow_unapproved)) ->
 
 
 # ---------------- Authenticated & Allowlisted Stock Endpoints ----------------
+
+
+@app.get("/api/market-overview")
+async def api_market_overview(user: AuthUser = Depends(require_allowed_user)) -> Dict[str, Any]:
+    """Cached JPX official market overview (TSE calendar, indices OHLC, investor flows, margin, shorts, earnings)."""
+    return await get_market_overview()
 
 
 @app.get("/api/markets")

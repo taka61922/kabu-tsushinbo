@@ -25,9 +25,9 @@ from .models import AnnualTrendPoint, NewsDisclosureItem
 
 logger = logging.getLogger("kabu-tsushinbo.fetcher")
 
-# Simple in-memory TTL cache to avoid redundant upstream calls when tweaking settings
+# Server-side 3-hour TTL cache (max 8 refreshes/day per symbol) to avoid upstream load
 _CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
-_CACHE_TTL_SEC = 600  # 10 minutes
+_CACHE_TTL_SEC = 10800  # 3 hours (8x/day)
 
 # Cached Yahoo Finance cookie + crumb for v10 quoteSummary
 _YF_SESSION_LOCK = asyncio.Lock()
@@ -362,13 +362,28 @@ async def _fetch_yahoo_core_async(symbol: str) -> Dict[str, Any]:
             }
         )
 
-    # Parse 1-year daily closes for technicals & price fallback
+    # Parse 1-year daily OHLCV for technicals, latest OHLC (四本値), & 1y return
     daily_closes: List[float] = []
     d_quote = ((chart_1y.get("indicators") or {}).get("quote") or [{}])[0]
-    for raw_c in d_quote.get("close") or []:
+    d_ts = chart_1y.get("timestamp") or []
+    d_opens = d_quote.get("open") or []
+    d_highs = d_quote.get("high") or []
+    d_lows = d_quote.get("low") or []
+    d_vols = d_quote.get("volume") or []
+    latest_ohlc: Dict[str, Any] = {}
+    for idx, raw_c in enumerate(d_quote.get("close") or []):
         c = _safe_float(raw_c)
         if c is not None and c > 0:
             daily_closes.append(c)
+            dt_str = datetime.fromtimestamp(d_ts[idx], tz=timezone.utc).strftime("%Y-%m-%d") if idx < len(d_ts) else ""
+            latest_ohlc = {
+                "date": dt_str,
+                "open": round(_safe_float(d_opens[idx]), 4) if idx < len(d_opens) and _safe_float(d_opens[idx]) is not None else None,
+                "high": round(_safe_float(d_highs[idx]), 4) if idx < len(d_highs) and _safe_float(d_highs[idx]) is not None else None,
+                "low": round(_safe_float(d_lows[idx]), 4) if idx < len(d_lows) and _safe_float(d_lows[idx]) is not None else None,
+                "close": round(c, 4),
+                "volume": int(_safe_float(d_vols[idx])) if idx < len(d_vols) and _safe_float(d_vols[idx]) is not None else None,
+            }
 
     current_price = info.get("currentPrice") or info.get("regularMarketPrice")
     if current_price is None and daily_closes:
@@ -383,6 +398,12 @@ async def _fetch_yahoo_core_async(symbol: str) -> Dict[str, Any]:
     if previous_close is None and len(daily_closes) >= 2:
         previous_close = daily_closes[-2]
 
+    return_1y_pct = (
+        round(((current_price / daily_closes[0]) - 1.0) * 100.0, 1)
+        if daily_closes and daily_closes[0] > 0
+        else None
+    )
+
     # Technical indicators from 1y daily closes
     tech: Dict[str, Optional[float]] = {
         "sma_50": info.get("fiftyDayAverage"),
@@ -391,6 +412,7 @@ async def _fetch_yahoo_core_async(symbol: str) -> Dict[str, Any]:
         "low_52w": info.get("fiftyTwoWeekLow"),
         "rsi_14": None,
         "volatility_annual_pct": None,
+        "return_1y_pct": return_1y_pct,
     }
     if len(daily_closes) >= 20:
         arr = np.array(daily_closes, dtype=float)
@@ -410,7 +432,7 @@ async def _fetch_yahoo_core_async(symbol: str) -> Dict[str, Any]:
         if len(rets) >= 20:
             tech["volatility_annual_pct"] = round(float(np.std(rets) * math.sqrt(252) * 100.0), 1)
 
-    # Annual trends & derived financial ratios from fundamentals-timeseries
+    # Annual trends & full PL/BS/CF statements from fundamentals-timeseries
     rev_rows = ts_map.get("annualTotalRevenue") or ts_map.get("annualOperatingRevenue") or {}
     op_rows = ts_map.get("annualOperatingIncome") or ts_map.get("annualEBIT") or {}
     net_rows = ts_map.get("annualNetIncome") or {}
@@ -422,13 +444,21 @@ async def _fetch_yahoo_core_async(symbol: str) -> Dict[str, Any]:
     debt_rows = ts_map.get("annualTotalDebt") or {}
     cash_rows = ts_map.get("annualCashAndCashEquivalents") or {}
 
-    all_years = sorted(set(rev_rows.keys()) | set(op_rows.keys()) | set(net_rows.keys()) | set(fcf_rows.keys()))
+    all_years = sorted(
+        set(rev_rows.keys())
+        | set(op_rows.keys())
+        | set(net_rows.keys())
+        | set(fcf_rows.keys())
+        | set(assets_rows.keys())
+        | set(equity_rows.keys())
+    )
     annual_trends: List[AnnualTrendPoint] = []
     for yr in all_years[-5:]:
         rev = rev_rows.get(yr)
         op = op_rows.get(yr)
         net = net_rows.get(yr)
         fcf = fcf_rows.get(yr)
+        ocf = ocf_rows.get(yr)
         op_margin = round((op / rev) * 100.0, 2) if (rev and op is not None and rev > 0) else None
         annual_trends.append(
             AnnualTrendPoint(
@@ -437,7 +467,12 @@ async def _fetch_yahoo_core_async(symbol: str) -> Dict[str, Any]:
                 operating_income=op,
                 net_income=net,
                 operating_margin_pct=op_margin,
+                operating_cash_flow=ocf,
                 free_cash_flow=fcf,
+                total_assets=assets_rows.get(yr),
+                stockholders_equity=equity_rows.get(yr),
+                total_debt=debt_rows.get(yr),
+                cash_equivalents=cash_rows.get(yr),
             )
         )
 
@@ -487,6 +522,7 @@ async def _fetch_yahoo_core_async(symbol: str) -> Dict[str, Any]:
         "info": info,
         "current_price": current_price,
         "previous_close": previous_close,
+        "latest_ohlc": latest_ohlc,
         "annual_trends": [t.model_dump() for t in annual_trends],
         "derived": derived,
         "technical": tech,
@@ -899,6 +935,7 @@ async def fetch_stock_bundle(
         "currency_symbol": currency_symbol,
         "current_price": core["current_price"],
         "previous_close": core["previous_close"],
+        "latest_ohlc": core.get("latest_ohlc") or {},
         "info": info,
         "derived": core["derived"],
         "technical": core["technical"],

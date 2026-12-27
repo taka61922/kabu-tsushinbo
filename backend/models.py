@@ -136,7 +136,12 @@ class AnnualTrendPoint(BaseModel):
     operating_income: Optional[float] = None
     net_income: Optional[float] = None
     operating_margin_pct: Optional[float] = None
+    operating_cash_flow: Optional[float] = None
     free_cash_flow: Optional[float] = None
+    total_assets: Optional[float] = None
+    stockholders_equity: Optional[float] = None
+    total_debt: Optional[float] = None
+    cash_equivalents: Optional[float] = None
 
 
 class PricePoint(BaseModel):
@@ -188,6 +193,9 @@ class ReportCardResponse(BaseModel):
     price_history_3y: List[PricePoint] = Field(default_factory=list)
     news_disclosures: List[NewsDisclosureItem] = Field(default_factory=list)
     company_summary: Optional[str] = None
+    latest_ohlc: Dict[str, Any] = Field(default_factory=dict)
+    jpx_context: Dict[str, Any] = Field(default_factory=dict)
+    benchmark_comparison: Dict[str, Any] = Field(default_factory=dict)
 
 
 class WatchlistItem(BaseModel):

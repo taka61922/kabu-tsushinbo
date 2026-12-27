@@ -113,6 +113,7 @@
       pane.classList.toggle("active", active);
       pane.classList.toggle("hidden", !active);
     });
+    if (viewName === "market") loadMarketOverview();
     if (viewName === "scanner") renderWatchlistBar();
     if (viewName === "compare") renderCompareView();
   }
@@ -623,6 +624,29 @@
           </div>
         </div>
 
+        ${(() => {
+          const ohlc = r.latest_ohlc || {};
+          const bench = r.benchmark_comparison || {};
+          const jpx = r.jpx_context || {};
+          const earn = jpx.earnings_schedule;
+          const items = [];
+          if (ohlc.open != null) {
+            items.push(`<span class="ohlc-item"><span>四本値(${escHtml(ohlc.date || "直近")})</span> 始 <strong>${fmtPrice(ohlc.open, r.currency_symbol, r.currency)}</strong> / 高 <strong>${fmtPrice(ohlc.high, r.currency_symbol, r.currency)}</strong> / 安 <strong>${fmtPrice(ohlc.low, r.currency_symbol, r.currency)}</strong> / 終 <strong>${fmtPrice(ohlc.close, r.currency_symbol, r.currency)}</strong>${ohlc.volume != null ? ` · 出来高 <strong>${Number(ohlc.volume).toLocaleString("ja-JP")}</strong>` : ""}</span>`);
+          }
+          if (bench.stock_return_1y_pct != null) {
+            const alphaCls = (bench.alpha_1y_pct || 0) >= 0 ? "color:var(--accent-jade)" : "color:var(--accent-vermilion)";
+            items.push(`<span class="ohlc-item"><span>1年騰落</span> <strong>${fmtPct(bench.stock_return_1y_pct)}</strong> <span>vs ${escHtml(bench.benchmark_label)} (${fmtPct(bench.benchmark_return_1y_pct)})</span> <strong style="${alphaCls}">超過 ${fmtPct(bench.alpha_1y_pct)}</strong></span>`);
+          }
+          if (earn && earn.date) {
+            const daysTxt = earn.days_until != null ? (earn.days_until >= 0 ? `あと${earn.days_until}日` : `${Math.abs(earn.days_until)}日前`) : "";
+            items.push(`<span class="event-pill-warn">📅 JPX決算発表予定: ${escHtml(earn.date)} ${escHtml(earn.quarter_type || "")} ${daysTxt ? `(${daysTxt})` : ""}</span>`);
+          }
+          if (jpx.total_short_pct > 0) {
+            items.push(`<span class="event-pill-warn" style="background:var(--accent-vermilion-soft);color:var(--accent-vermilion);">⚠ 機関空売り報告合計: ${jpx.total_short_pct.toFixed(2)}% (${(jpx.short_positions || []).length}件)</span>`);
+          }
+          return items.length ? `<div class="ohlc-strip">${items.join("")}</div>` : "";
+        })()}
+
         <div class="grade-hero-grid">
           <div>
             <div class="grade-left-top">
@@ -909,7 +933,7 @@
         </div>
       </section>
 
-      <!-- E. 3-Year Price History & Latest Disclosures/News -->
+      <!-- E. 3-Year Price History, PL/BS/CF & JPX Short Selling -->
       <section class="panel-card">
         <span class="section-kicker">3-YEAR PRICE CHART</span>
         <h2 class="section-title">過去3年間の月次株価推移 ＆ 適正買値ライン</h2>
@@ -917,6 +941,107 @@
           ${buildPriceHistorySvg(r)}
         </div>
       </section>
+
+      ${
+        (r.annual_trends && r.annual_trends.length) || (r.jpx_context && (r.jpx_context.short_positions || []).length)
+          ? `
+        <section class="panel-card">
+          <div class="panel-head-row">
+            <div>
+              <span class="section-kicker">FINANCIAL STATEMENTS & JPX SUPPLY-DEMAND</span>
+              <h2 class="section-title">財務諸表（PL / BS / CF 年次推移）${r.market === "JP" ? " ＆ JPX機関空売り残高報告" : ""}</h2>
+              <p class="section-sub">売上・利益・キャッシュフロー・自己資本・有利子負債の推移（3時間サーバーキャッシュ）</p>
+            </div>
+          </div>
+
+          ${
+            r.annual_trends && r.annual_trends.length
+              ? `
+            <div style="overflow-x:auto;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>年度</th>
+                    <th class="num">売上高 (PL)</th>
+                    <th class="num">営業利益 (PL)</th>
+                    <th class="num">純利益 (PL)</th>
+                    <th class="num">営業CF</th>
+                    <th class="num">フリーCF</th>
+                    <th class="num">総資産 (BS)</th>
+                    <th class="num">自己資本 (BS)</th>
+                    <th class="num">有利子負債 (BS)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${r.annual_trends
+                    .map(
+                      (t) => `
+                      <tr>
+                        <td class="mono"><strong>${escHtml(t.year)}</strong></td>
+                        <td class="num">${fmtLargeVal(t.revenue, r.currency, r.currency_symbol)}</td>
+                        <td class="num">${fmtLargeVal(t.operating_income, r.currency, r.currency_symbol)}</td>
+                        <td class="num">${fmtLargeVal(t.net_income, r.currency, r.currency_symbol)}</td>
+                        <td class="num">${fmtLargeVal(t.operating_cash_flow, r.currency, r.currency_symbol)}</td>
+                        <td class="num">${fmtLargeVal(t.free_cash_flow, r.currency, r.currency_symbol)}</td>
+                        <td class="num">${fmtLargeVal(t.total_assets, r.currency, r.currency_symbol)}</td>
+                        <td class="num">${fmtLargeVal(t.stockholders_equity, r.currency, r.currency_symbol)}</td>
+                        <td class="num">${fmtLargeVal(t.total_debt, r.currency, r.currency_symbol)}</td>
+                      </tr>
+                    `
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `
+              : ""
+          }
+
+          ${
+            r.market === "JP" && r.jpx_context
+              ? `
+            <div class="mt-16">
+              <div class="zone-gauge-title">JPX公式 機関投資家の空売り残高報告（公表日: ${escHtml(r.jpx_context.short_disclosed_date || "最新")}）</div>
+              ${
+                (r.jpx_context.short_positions || []).length
+                  ? `
+                <div style="overflow-x:auto;">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>計算日</th>
+                        <th>空売り機関名</th>
+                        <th class="num">空売り残高割合</th>
+                        <th class="num">空売り株数</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${r.jpx_context.short_positions
+                        .map(
+                          (sp) => `
+                          <tr>
+                            <td class="mono">${escHtml(sp.calc_date)}</td>
+                            <td>${escHtml(sp.seller)}</td>
+                            <td class="num" style="color:var(--accent-vermilion);font-weight:700;">${sp.ratio_pct != null ? `${sp.ratio_pct.toFixed(2)}%` : "—"}</td>
+                            <td class="num">${sp.shares != null ? `${Number(sp.shares).toLocaleString("ja-JP")}株` : "—"}</td>
+                          </tr>
+                        `
+                        )
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>
+              `
+                  : `<p style="margin:0;font-size:0.84rem;color:var(--ink-muted);">直近のJPX公表ファイルに、この銘柄に対する0.5%以上の機関空売り残高報告はありません（需給の売り圧力は比較的軽微）。</p>`
+              }
+            </div>
+          `
+              : ""
+          }
+        </section>
+      `
+          : ""
+      }
 
       <section class="panel-card">
         <div class="panel-head-row">
@@ -998,6 +1123,207 @@
     a.click();
     URL.revokeObjectURL(a.href);
     showStatus(`${r.symbol} の通信簿をMarkdown形式で保存しました。`);
+  }
+
+  /* ---------------- Market Overview (JPX Official Free Data + Global Indices) ---------------- */
+
+  let _marketOverviewCache = null;
+
+  async function loadMarketOverview(force = false) {
+    if (_marketOverviewCache && !force) {
+      renderMarketOverview(_marketOverviewCache);
+      return;
+    }
+    $("market-loading")?.classList.remove("hidden");
+    try {
+      const data = await apiJson("/api/market-overview");
+      _marketOverviewCache = data;
+      renderMarketOverview(data);
+    } catch (err) {
+      showStatus(err.message || "マーケット概況の取得に失敗しました", "error");
+    } finally {
+      $("market-loading")?.classList.add("hidden");
+    }
+  }
+
+  function renderMarketOverview(ov) {
+    const el = $("market-overview-content");
+    if (!el || !ov) return;
+    const cal = ov.calendar || {};
+    const inv = ov.investor_type || {};
+    const mrg = ov.margin_summary || {};
+    const shp = ov.short_positions_summary || {};
+    const earn = ov.earnings_schedule_summary || {};
+
+    el.innerHTML = `
+      <!-- 1. TSE Calendar & Global Indices OHLC -->
+      <section class="panel-card">
+        <div class="panel-head-row">
+          <div>
+            <span class="section-kicker">MARKET OVERVIEW · ${escHtml(ov.cache_policy || "3〜6時間キャッシュ")}</span>
+            <h2 class="section-title">主要市場指数（四本値）＆ 東証取引カレンダー</h2>
+            <p class="section-sub">現在時刻: ${escHtml(cal.now_jst || "")} · 本日の東証: <strong>${escHtml(cal.today_reason || "")}（${escHtml(cal.session_status || "")}）</strong> · 次回営業日: <span class="mono">${escHtml(cal.next_trading_day || "")}</span></p>
+          </div>
+          <div class="panel-actions">
+            <button id="refresh-market-btn" class="btn-outline" type="button">↻ 再読込</button>
+          </div>
+        </div>
+
+        <div class="index-cards-grid">
+          ${(ov.indices || [])
+            .map((ix) => {
+              const cls = (ix.change_pct || 0) >= 0 ? "up" : "down";
+              return `
+                <div class="index-card">
+                  <div style="font-size:0.78rem;font-weight:700;color:var(--ink-secondary);">${escHtml(ix.label)}</div>
+                  <div class="mono" style="font-size:1.3rem;font-weight:700;margin-top:4px;">${escHtml(ix.prefix)}${Number(ix.close).toLocaleString("ja-JP")}</div>
+                  <div class="price-change ${cls}" style="font-size:0.82rem;margin-top:2px;">前日比 ${fmtPct(ix.change_pct)} · 1年 ${fmtPct(ix.return_1y_pct)}</div>
+                  <div class="mono" style="font-size:0.72rem;color:var(--ink-muted);margin-top:4px;">始 ${ix.open ?? "—"} / 高 ${ix.high ?? "—"} / 安 ${ix.low ?? "—"}</div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+
+        ${
+          (cal.upcoming_holidays || []).length
+            ? `<div class="ohlc-strip" style="margin-top:12px;">
+                <span style="font-weight:700;color:var(--ink-secondary);">直近の東証休場日:</span>
+                ${cal.upcoming_holidays.map((h) => `<span class="source-pill mono">${escHtml(h.date)} ${escHtml(h.name)}</span>`).join("")}
+              </div>`
+            : ""
+        }
+      </section>
+
+      <!-- 2. JPX Investor-Type Flows & Market Margin Balance -->
+      <div class="market-grid-2">
+        <section class="panel-card">
+          <span class="section-kicker">JPX OFFICIAL WEEKLY DATA</span>
+          <h2 class="section-title">投資部門別 売買状況（海外投資家 vs 個人 vs 自社株買い）</h2>
+          <p class="section-sub">${inv.available ? `${escHtml(inv.market)} · 対象週 ${escHtml(inv.week_label)}（${escHtml(inv.unit)}）` : "データ取得待ち"}</p>
+          <div class="mt-12">
+            ${
+              inv.available
+                ? (inv.sectors || [])
+                    .map((sec) => {
+                      const pos = (sec.net_oku || 0) >= 0;
+                      const col = pos ? "var(--accent-jade)" : "var(--accent-vermilion)";
+                      return `
+                        <div class="flow-row">
+                          <div>
+                            <strong>${escHtml(sec.label)}</strong>
+                            <div style="font-size:0.74rem;color:var(--ink-muted);">${escHtml(sec.note)}</div>
+                          </div>
+                          <div class="mono" style="font-weight:700;font-size:0.95rem;color:${col};white-space:nowrap;">
+                            ${pos ? "+" : ""}${Number(sec.net_oku).toLocaleString("ja-JP")}億円
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join("")
+                : `<p style="color:var(--ink-muted);font-size:0.85rem;">JPX公式ファイルの読み込みに失敗しました。</p>`
+            }
+          </div>
+        </section>
+
+        <section class="panel-card">
+          <span class="section-kicker">JPX OFFICIAL MARGIN BALANCE</span>
+          <h2 class="section-title">東証 信用取引現在高（市場全体の需給）</h2>
+          <p class="section-sub">${mrg.available ? `基準日: ${escHtml(mrg.as_of)}（二市場 合計金額・億円）` : "データ取得待ち"}</p>
+          ${
+            mrg.available
+              ? `
+            <div class="price-kpi-grid" style="grid-template-columns:repeat(2,1fr);margin-top:14px;margin-bottom:0;">
+              <div class="price-kpi-card">
+                <div class="price-kpi-label">信用買残高（将来の売り圧力）</div>
+                <div class="price-kpi-val">${Number(mrg.buy_balance_oku).toLocaleString("ja-JP")}億</div>
+                <div class="price-kpi-sub">前週比 ${mrg.buy_change_oku >= 0 ? "+" : ""}${Number(mrg.buy_change_oku).toLocaleString("ja-JP")}億円</div>
+              </div>
+              <div class="price-kpi-card">
+                <div class="price-kpi-label">信用売残高（将来の買い戻し）</div>
+                <div class="price-kpi-val">${Number(mrg.sell_balance_oku).toLocaleString("ja-JP")}億</div>
+                <div class="price-kpi-sub">前週比 ${mrg.sell_change_oku >= 0 ? "+" : ""}${Number(mrg.sell_change_oku).toLocaleString("ja-JP")}億円</div>
+              </div>
+              <div class="price-kpi-card" style="grid-column:span 2;">
+                <div class="price-kpi-label">東証全体 信用倍率（買残 ÷ 売残）</div>
+                <div class="price-kpi-val">${Number(mrg.margin_ratio).toFixed(2)}倍</div>
+                <div class="price-kpi-sub">一般的に信用倍率が極端に高いと上値が重く、低いほど踏み上げ余地あり</div>
+              </div>
+            </div>
+          `
+              : `<p class="mt-12" style="color:var(--ink-muted);font-size:0.85rem;">JPX信用残高データ未取得</p>`
+          }
+        </section>
+      </div>
+
+      <!-- 3. JPX Institutional Short Positions Top 15 & Earnings Schedule Calendar -->
+      <div class="market-grid-2">
+        <section class="panel-card">
+          <span class="section-kicker">JPX SHORT SELLING REPORT (${escHtml(shp.disclosed_date || "最新")})</span>
+          <h2 class="section-title">機関投資家 空売り残高 注目ランキング</h2>
+          <p class="section-sub">JPX公表 ${shp.unique_stocks || 0}銘柄中、報告合計割合が高い上位15銘柄（クリックで通信簿を開く）</p>
+          <div style="overflow-x:auto;margin-top:12px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>銘柄</th>
+                  <th class="num">合計空売り</th>
+                  <th class="num">機関数</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(shp.top_shorted || [])
+                  .map(
+                    (it) => `
+                    <tr class="scanner-row" data-market-open="${escHtml(it.symbol)}">
+                      <td><strong>${escHtml(it.stock_name)}</strong> <span class="mono" style="font-size:0.75rem;color:var(--ink-muted);">${escHtml(it.symbol)}</span></td>
+                      <td class="num" style="color:var(--accent-vermilion);font-weight:700;">${Number(it.total_short_pct).toFixed(2)}%</td>
+                      <td class="num">${it.institution_count}社</td>
+                    </tr>
+                  `
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel-card">
+          <span class="section-kicker">JPX EARNINGS CALENDAR (${escHtml(earn.as_of || "最新")})</span>
+          <h2 class="section-title">直近の決算発表予定日（東証上場企業）</h2>
+          <p class="section-sub">JPX公式スケジュール ${earn.total_scheduled || 0}社から直近予定を表示（クリックで通信簿を開く）</p>
+          <div style="overflow-x:auto;margin-top:12px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>発表予定日</th>
+                  <th>銘柄</th>
+                  <th>種別</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(earn.upcoming || [])
+                  .map(
+                    (it) => `
+                    <tr class="scanner-row" data-market-open="${escHtml(it.symbol)}">
+                      <td class="mono">${escHtml(it.date)}</td>
+                      <td><strong>${escHtml(it.name)}</strong> <span class="mono" style="font-size:0.75rem;color:var(--ink-muted);">${escHtml(it.symbol)}</span></td>
+                      <td><span class="cat-pill">${escHtml(it.quarter_type || "決算")}</span></td>
+                    </tr>
+                  `
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    `;
+
+    $("refresh-market-btn")?.addEventListener("click", () => loadMarketOverview(true));
+    el.querySelectorAll("[data-market-open]").forEach((row) => {
+      row.addEventListener("click", () => loadStockReport(row.dataset.marketOpen));
+    });
   }
 
   /* ---------------- Watchlist & Batch Scanner ---------------- */

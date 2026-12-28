@@ -1,0 +1,279 @@
+<mxfile host="app.diagrams.net" modified="2026-12-28T00:48:00.000Z" agent="Antigravity" version="24.7.17" type="device">
+  <diagram id="kabu-tsushinbo-arch" name="株式通信簿 システム構成図">
+    <mxGraphModel dx="1460" dy="880" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1440" pageHeight="860" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- Title Banner -->
+        <mxCell id="title_box" value="&lt;div style=&quot;font-size:18px;font-weight:700;color:#1F2937;&quot;&gt;株式通信簿（Kabu Tsushinbo）システム構成図&lt;/div&gt;&lt;div style=&quot;font-size:11px;color:#4B5563;margin-top:2px;&quot;&gt;Google Cloud Starter Tier（無料枠）｜ Cloud Run + Firebase Auth + Cloud Firestore Enterprise + 外部金融データ（キャッシュ制御）&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#E5E7EB;align=left;verticalAlign=middle;spacingLeft=18;shadow=1;" vertex="1" parent="1">
+          <mxGeometry x="30" y="16" width="1380" height="56" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== LEFT: Client Layer ==================== -->
+        <mxCell id="zone_client" value="&lt;b&gt;クライアント層（許可ユーザー）&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;verticalAlign=top;align=left;spacingTop=10;spacingLeft=14;fontSize=12;fontColor:#334155;container=1;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="30" y="92" width="240" height="468" as="geometry" />
+        </mxCell>
+
+        <!-- Client Card 1: User Devices -->
+        <mxCell id="card_user" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;許可ユーザー&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:2px;&quot;&gt;PC / スマホ ブラウザ&lt;br/&gt;HTTPS アクセス&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#CBD5E1;align=left;verticalAlign=middle;spacingLeft=56;spacingRight=8;shadow=1;container=1;collapsible=0;" vertex="1" parent="zone_client">
+          <mxGeometry x="18" y="48" width="204" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_user" value="" style="shape=mxgraph.gcp2.desktop_and_mobile;fillColor=#4285F4;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_user">
+          <mxGeometry x="12" y="21" width="36" height="42" as="geometry" />
+        </mxCell>
+
+        <!-- Client Card 2: Frontend SPA -->
+        <mxCell id="card_spa" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;フロントエンド SPA&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:2px;&quot;&gt;Vanilla HTML / CSS / JS&lt;br/&gt;通信簿・買値ゲージ・3年周期&lt;br/&gt;マーケット概況・4銘柄比較&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#CBD5E1;align=left;verticalAlign=middle;spacingLeft=56;spacingRight=8;shadow=1;container=1;collapsible=0;" vertex="1" parent="zone_client">
+          <mxGeometry x="18" y="170" width="204" height="106" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_spa" value="" style="shape=mxgraph.gcp2.website;fillColor=#4285F4;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_spa">
+          <mxGeometry x="12" y="35" width="36" height="36" as="geometry" />
+        </mxCell>
+
+        <!-- Client Card 3: Auth Token / Admin -->
+        <mxCell id="card_auth_client" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;認証・ユーザー管理&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:2px;&quot;&gt;Firebase JS SDK&lt;br/&gt;Googleログイン → JWT取得&lt;br/&gt;管理者による許可メール追加&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#CBD5E1;align=left;verticalAlign=middle;spacingLeft=56;spacingRight=8;shadow=1;container=1;collapsible=0;" vertex="1" parent="zone_client">
+          <mxGeometry x="18" y="320" width="204" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_auth_client" value="" style="shape=mxgraph.gcp2.users;fillColor=#5F6368;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_auth_client">
+          <mxGeometry x="12" y="37" width="36" height="36" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== BOTTOM LEFT: GitHub & Deploy ==================== -->
+        <mxCell id="zone_cicd" value="&lt;b&gt;ソース管理・デプロイ&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FAF5FF;strokeColor=#D8B4FE;strokeWidth=1.5;verticalAlign=top;align=left;spacingTop=10;spacingLeft=14;fontSize=12;fontColor:#6B21A8;container=1;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="30" y="582" width="240" height="150" as="geometry" />
+        </mxCell>
+
+        <mxCell id="card_github" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;GitHub Repository&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:2px;&quot;&gt;taka61922/kabu-tsushinbo&lt;br/&gt;gcloud run deploy --source&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#D8B4FE;align=left;verticalAlign=middle;spacingLeft=54;spacingRight=8;shadow=1;container=1;collapsible=0;" vertex="1" parent="zone_cicd">
+          <mxGeometry x="18" y="44" width="204" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_github" value="" style="shape=mxgraph.gcp2.repository;fillColor=#7E22CE;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_github">
+          <mxGeometry x="12" y="24" width="34" height="36" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== CENTER: Google Cloud Project Zone ==================== -->
+        <mxCell id="zone_gcp" value="&lt;b&gt;Google Cloud&lt;/b&gt;  &lt;span style=&quot;color:#5F6368;font-size:11px;&quot;&gt;Project: idyllic-petal-34flp ｜ Region: asia-southeast1 ｜ Starter Tier（無料枠）&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F6F6F6;strokeColor=#DADCE0;strokeWidth=1.5;verticalAlign=top;align=left;spacingTop=12;spacingLeft=46;fontSize=13;fontColor:#202124;container=1;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="315" y="92" width="635" height="640" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_gcp_logo" value="" style="shape=mxgraph.gcp2.google_cloud_platform;fillColor=#4285F4;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="zone_gcp">
+          <mxGeometry x="14" y="10" width="25" height="22" as="geometry" />
+        </mxCell>
+
+        <!-- Sub-zone A: Cloud Run Compute -->
+        <mxCell id="zone_cloudrun" value="&lt;b&gt;サーバーレス実行基盤（Cloud Run / scale-to-zero / max=1）&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F0FE;strokeColor=#4285F4;strokeWidth=1.2;dashed=1;verticalAlign=top;align=left;spacingTop=8;spacingLeft=12;fontSize=11;fontColor:#1967D2;container=1;collapsible=0;" vertex="1" parent="zone_gcp">
+          <mxGeometry x="22" y="48" width="591" height="314" as="geometry" />
+        </mxCell>
+
+        <!-- Cloud Run Card 1: Main App -->
+        <mxCell id="card_cloudrun" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;Cloud Run（kabu-tsushinbo）&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:3px;&quot;&gt;Python 3.13 + FastAPI + Uvicorn&lt;br/&gt;静的SPA配信 &amp;amp; REST API&lt;br/&gt;AUTH_REQUIRED=true&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#AECBFA;align=left;verticalAlign=middle;spacingLeft=60;spacingRight=10;shadow=1;container=1;collapsible=0;" vertex="1" parent="zone_cloudrun">
+          <mxGeometry x="18" y="40" width="268" height="104" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_cloudrun" value="" style="shape=mxgraph.gcp2.cloud_run;fillColor=#4285F4;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_cloudrun">
+          <mxGeometry x="12" y="32" width="40" height="40" as="geometry" />
+        </mxCell>
+
+        <!-- Cloud Run Card 2: Analytics Engine -->
+        <mxCell id="card_engine" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;株式分析・通信簿エンジン&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:3px;&quot;&gt;①業績 ②財務 ③指標 ④開示（100点）&lt;br/&gt;6モデル買値算出（PER/PBR/DCF等）&lt;br/&gt;過去3年 2年間近似周期の買月予測&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#AECBFA;align=left;verticalAlign=middle;spacingLeft=60;spacingRight=10;shadow=1;container=1;collapsible=0;" vertex="1" parent="zone_cloudrun">
+          <mxGeometry x="305" y="40" width="268" height="104" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_engine" value="" style="shape=mxgraph.gcp2.gear_chain;fillColor=#4285F4;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_engine">
+          <mxGeometry x="14" y="34" width="36" height="36" as="geometry" />
+        </mxCell>
+
+        <!-- Cloud Run Card 3: Server-side TTL Cache -->
+        <mxCell id="card_cache" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;サーバー側 TTL キャッシュ&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:3px;&quot;&gt;JPX公式データ：3〜6時間キャッシュ&lt;br/&gt;銘柄分析データ：重複取得を抑制&lt;br/&gt;相手サーバーへの低負荷設計&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#A8DAB5;align=left;verticalAlign=middle;spacingLeft=60;spacingRight=10;shadow=1;container=1;collapsible=0;" vertex="1" parent="zone_cloudrun">
+          <mxGeometry x="18" y="182" width="268" height="104" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_cache" value="" style="shape=mxgraph.gcp2.memcache;fillColor=#34A853;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_cache">
+          <mxGeometry x="12" y="32" width="40" height="40" as="geometry" />
+        </mxCell>
+
+        <!-- Cloud Run Card 4: Bundled Data & Async HTTP -->
+        <mxCell id="card_master" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;同梱マスタ &amp;amp; 非同期クライアント&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:3px;&quot;&gt;JPX公式 全4,450銘柄マスタJSON&lt;br/&gt;純粋 httpx 非同期フェッチャー&lt;br/&gt;xlrd（Excel解析）/ ./vendor 同梱&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#DADCE0;align=left;verticalAlign=middle;spacingLeft=60;spacingRight=10;shadow=1;container=1;collapsible=0;" vertex="1" parent="zone_cloudrun">
+          <mxGeometry x="305" y="182" width="268" height="104" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_master" value="" style="shape=mxgraph.gcp2.files;fillColor=#5F6368;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_master">
+          <mxGeometry x="14" y="34" width="36" height="36" as="geometry" />
+        </mxCell>
+
+        <!-- Sub-zone B: Firebase Auth & Firestore -->
+        <mxCell id="zone_firebase" value="&lt;b&gt;認証・アクセス制御・設定永続化（Firebase / Firestore）&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF8E1;strokeColor=#FBBC04;strokeWidth=1.2;dashed=1;verticalAlign=top;align=left;spacingTop=8;spacingLeft=12;fontSize=11;fontColor:#B06000;container=1;collapsible=0;" vertex="1" parent="zone_gcp">
+          <mxGeometry x="22" y="384" width="591" height="232" as="geometry" />
+        </mxCell>
+
+        <!-- Firebase Auth Card -->
+        <mxCell id="card_firebase_auth" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;Firebase Authentication&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:4px;&quot;&gt;• Google Sign-In（OAuth 2.0）&lt;br/&gt;• 許可ドメイン制限（Cloud Run URL）&lt;br/&gt;• Firebase Admin SDK でトークン検証&lt;br/&gt;• 未認証リクエストを 401 で遮断&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#FDE293;align=left;verticalAlign=middle;spacingLeft=60;spacingRight=10;shadow=1;container=1;collapsible=0;" vertex="1" parent="zone_firebase">
+          <mxGeometry x="18" y="44" width="268" height="158" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_firebase_auth" value="" style="shape=mxgraph.gcp2.firebase;fillColor=#FFA000;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_firebase_auth">
+          <mxGeometry x="12" y="59" width="40" height="40" as="geometry" />
+        </mxCell>
+
+        <!-- Cloud Firestore Card -->
+        <mxCell id="card_firestore" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;Cloud Firestore Enterprise&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:4px;&quot;&gt;DB: &lt;b&gt;kabu-tsushinbo-db&lt;/b&gt;&lt;br/&gt;• &lt;code&gt;allowed_users&lt;/code&gt;（許可メールRBAC）&lt;br/&gt;• &lt;code&gt;user_configs/{uid}&lt;/code&gt;（個別設定・APIキー）&lt;br/&gt;• Rules監査 5/5（直接アクセス遮断）&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#AECBFA;align=left;verticalAlign=middle;spacingLeft=60;spacingRight=10;shadow=1;container=1;collapsible=0;" vertex="1" parent="zone_firebase">
+          <mxGeometry x="305" y="44" width="268" height="158" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_firestore" value="" style="shape=mxgraph.gcp2.cloud_firestore;fillColor=#4285F4;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_firestore">
+          <mxGeometry x="12" y="59" width="40" height="40" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== RIGHT: External Financial Data Layer ==================== -->
+        <mxCell id="zone_external" value="&lt;b&gt;外部金融データソース（HTTPS 取得）&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F1F8E9;strokeColor=#81C784;strokeWidth=1.5;verticalAlign=top;align=left;spacingTop=10;spacingLeft=14;fontSize=12;fontColor:#1B5E20;container=1;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="995" y="92" width="415" height="640" as="geometry" />
+        </mxCell>
+
+        <!-- External Sub-group 1: Free / No API key -->
+        <mxCell id="zone_ext_free" value="&lt;b&gt;標準データソース（月額0円・APIキー不要）&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#A5D6A7;verticalAlign=top;align=left;spacingTop=8;spacingLeft=12;fontSize=11;fontColor:#2E7D32;container=1;collapsible=0;" vertex="1" parent="zone_external">
+          <mxGeometry x="18" y="44" width="379" height="342" as="geometry" />
+        </mxCell>
+
+        <!-- Ext Card 1: Yahoo Finance -->
+        <mxCell id="card_yahoo" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;Yahoo Finance（全世界株式）&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:2px;&quot;&gt;日本・米国・欧州・アジア・豪州・加&lt;br/&gt;v8 Chart / v10 QuoteSummary / 財務・配当&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;align=left;verticalAlign=middle;spacingLeft=56;spacingRight=8;container=1;collapsible=0;" vertex="1" parent="zone_ext_free">
+          <mxGeometry x="16" y="38" width="347" height="82" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_yahoo" value="" style="shape=mxgraph.gcp2.globe_world;fillColor=#1E88E5;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_yahoo">
+          <mxGeometry x="12" y="23" width="36" height="36" as="geometry" />
+        </mxCell>
+
+        <!-- Ext Card 2: JPX Official -->
+        <mxCell id="card_jpx" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;JPX 日本取引所グループ公式（無料公開）&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:2px;&quot;&gt;投資部門別・市場信用残高・機関空売り残高&lt;br/&gt;決算発表予定日・取引カレンダー（Excel/CSV）&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;align=left;verticalAlign=middle;spacingLeft=56;spacingRight=8;container=1;collapsible=0;" vertex="1" parent="zone_ext_free">
+          <mxGeometry x="16" y="138" width="347" height="82" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_jpx" value="" style="shape=mxgraph.gcp2.external_data_resource;fillColor=#00897B;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_jpx">
+          <mxGeometry x="12" y="23" width="36" height="36" as="geometry" />
+        </mxCell>
+
+        <!-- Ext Card 3: News & Search -->
+        <mxCell id="card_news" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;Google News RSS / Yahoo!ファイナンスJP&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:2px;&quot;&gt;日本語ニュース・開示トピック収集&lt;br/&gt;日本株ライブ検索フォールバック&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;align=left;verticalAlign=middle;spacingLeft=56;spacingRight=8;container=1;collapsible=0;" vertex="1" parent="zone_ext_free">
+          <mxGeometry x="16" y="238" width="347" height="82" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_news" value="" style="shape=mxgraph.gcp2.cloud_apis;fillColor=#43A047;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_news">
+          <mxGeometry x="12" y="23" width="36" height="36" as="geometry" />
+        </mxCell>
+
+        <!-- External Sub-group 2: Optional Personal API Keys -->
+        <mxCell id="zone_ext_opt" value="&lt;b&gt;オプション外部API（ユーザー個別APIキー）&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#FFB74D;dashed=1;verticalAlign=top;align=left;spacingTop=8;spacingLeft=12;fontSize=11;fontColor:#E65100;container=1;collapsible=0;" vertex="1" parent="zone_external">
+          <mxGeometry x="18" y="406" width="379" height="214" as="geometry" />
+        </mxCell>
+
+        <!-- Ext Card 4: J-Quants V2 -->
+        <mxCell id="card_jquants" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;J-Quants API V2（Free プラン連携済）&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:2px;&quot;&gt;x-api-key 認証（12週ディレイ / 5 req/分）&lt;br/&gt;/v2/fins/summary・/v2/equities/master&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF8E1;strokeColor=#FFB74D;align=left;verticalAlign=middle;spacingLeft=56;spacingRight=8;container=1;collapsible=0;" vertex="1" parent="zone_ext_opt">
+          <mxGeometry x="16" y="38" width="347" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_jquants" value="" style="shape=mxgraph.gcp2.key;fillColor=#FB8C00;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_jquants">
+          <mxGeometry x="12" y="20" width="36" height="36" as="geometry" />
+        </mxCell>
+
+        <!-- Ext Card 5: EDINET / Finnhub / Alpha Vantage -->
+        <mxCell id="card_other_api" value="&lt;div style=&quot;font-weight:700;font-size:12px;color:#1E293B;&quot;&gt;EDINET / Finnhub / Alpha Vantage&lt;/div&gt;&lt;div style=&quot;font-size:10px;color:#475569;margin-top:2px;&quot;&gt;任意の追加API（設定画面から個別登録）&lt;br/&gt;Firestore user_configs にマスク保存&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;align=left;verticalAlign=middle;spacingLeft=56;spacingRight=8;container=1;collapsible=0;" vertex="1" parent="zone_ext_opt">
+          <mxGeometry x="16" y="126" width="347" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_other_api" value="" style="shape=mxgraph.gcp2.cloud_apis;fillColor=#757575;strokeColor=none;html=1;part=1;connectable=0;" vertex="1" parent="card_other_api">
+          <mxGeometry x="12" y="18" width="36" height="36" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== BOTTOM: Legend Bar ==================== -->
+        <mxCell id="legend_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#E5E7EB;container=1;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="30" y="756" width="1380" height="68" as="geometry" />
+        </mxCell>
+        <mxCell id="legend_title" value="&lt;b&gt;凡例・運用コスト&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=12;fontColor:#1F2937;" vertex="1" parent="legend_box">
+          <mxGeometry x="16" y="18" width="120" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="legend_1" value="━━━  HTTPS / Google Cloud 内部通信" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=11;fontColor:#1967D2;fontStyle=1;" vertex="1" parent="legend_box">
+          <mxGeometry x="150" y="18" width="235" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="legend_2" value="━━━  Firebase 認証・トークン検証" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=11;fontColor:#E65100;fontStyle=1;" vertex="1" parent="legend_box">
+          <mxGeometry x="405" y="18" width="225" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="legend_3" value="┅┅┅  外部API取得（3〜6hキャッシュ）" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=11;fontColor:#2E7D32;fontStyle=1;" vertex="1" parent="legend_box">
+          <mxGeometry x="650" y="18" width="245" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="legend_4" value="┅┅┅  ソースコードデプロイ" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=11;fontColor:#7E22CE;fontStyle=1;" vertex="1" parent="legend_box">
+          <mxGeometry x="915" y="18" width="175" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="legend_cost" value="&lt;b&gt;月額運用費：¥0（Starter Tier 無料枠＋無料データ）&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F5E9;strokeColor=#81C784;fontSize=11;fontColor:#1B5E20;align=center;verticalAlign=middle;" vertex="1" parent="legend_box">
+          <mxGeometry x="1098" y="16" width="266" height="36" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== CONNECTIONS (EDGES) ==================== -->
+        <!-- User -> SPA -->
+        <mxCell id="edge_user_spa" value="利用" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#4285F4;strokeWidth=1.5;fontSize=10;fontColor:#1967D2;endArrow=classic;" edge="1" parent="zone_client" source="card_user" target="card_spa">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- SPA -> Auth Client -->
+        <mxCell id="edge_spa_auth" value="ID Token" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FB8C00;strokeWidth=1.5;fontSize=10;fontColor:#E65100;endArrow=classic;startArrow=classic;" edge="1" parent="zone_client" source="card_spa" target="card_auth_client">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- SPA -> Cloud Run -->
+        <mxCell id="edge_spa_cloudrun" value="HTTPS + Bearer Token" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#4285F4;strokeWidth=2;fontSize=10;fontColor:#1967D2;endArrow=classic;startArrow=classic;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="card_spa" target="card_cloudrun">
+          <mxGeometry x="-0.05" y="12" relative="1" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Auth Client -> Firebase Auth -->
+        <mxCell id="edge_client_fbauth" value="Google Sign-In" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FB8C00;strokeWidth=2;fontSize=10;fontColor:#E65100;endArrow=classic;startArrow=classic;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="card_auth_client" target="card_firebase_auth">
+          <mxGeometry x="-0.1" y="12" relative="1" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Cloud Run -> Engine -->
+        <mxCell id="edge_cr_engine" value="分析実行" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#4285F4;strokeWidth=1.5;fontSize=10;fontColor:#1967D2;endArrow=classic;startArrow=classic;" edge="1" parent="zone_cloudrun" source="card_cloudrun" target="card_engine">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Cloud Run -> Cache -->
+        <mxCell id="edge_cr_cache" value="キャッシュ参照" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#34A853;strokeWidth=1.5;fontSize=10;fontColor:#1E8E3E;endArrow=classic;startArrow=classic;" edge="1" parent="zone_cloudrun" source="card_cloudrun" target="card_cache">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Engine -> Master -->
+        <mxCell id="edge_engine_master" value="銘柄解決・取得" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#5F6368;strokeWidth=1.5;fontSize=10;fontColor:#3C4043;endArrow=classic;startArrow=classic;" edge="1" parent="zone_cloudrun" source="card_engine" target="card_master">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Cache -> Master -->
+        <mxCell id="edge_cache_master" value="Miss時取得" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#34A853;strokeWidth=1.5;fontSize=10;fontColor:#1E8E3E;endArrow=classic;" edge="1" parent="zone_cloudrun" source="card_cache" target="card_master">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Cloud Run -> Firebase Auth (Admin SDK verify) -->
+        <mxCell id="edge_cr_fbauth" value="IDトークン検証" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FB8C00;strokeWidth=1.5;fontSize=10;fontColor:#E65100;endArrow=classic;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="zone_gcp" source="card_cache" target="card_firebase_auth">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Cloud Run -> Firestore (Admin SDK) -->
+        <mxCell id="edge_cr_firestore" value="許可メール確認 &amp; 個別設定読込" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#4285F4;strokeWidth=1.8;fontSize=10;fontColor:#1967D2;endArrow=classic;startArrow=classic;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="zone_gcp" source="card_master" target="card_firestore">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Master/Fetcher -> External Free Data -->
+        <mxCell id="edge_master_extfree" value="HTTPS（キャッシュ制御）" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#2E7D32;strokeWidth=1.8;dashed=1;fontSize=10;fontColor:#1B5E20;endArrow=classic;exitX=1;exitY=0.35;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="card_master" target="zone_ext_free">
+          <mxGeometry x="-0.05" y="14" relative="1" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Master/Fetcher -> External Optional API (J-Quants V2 etc.) -->
+        <mxCell id="edge_master_extopt" value="x-api-key（個別キー）" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FB8C00;strokeWidth=1.8;dashed=1;fontSize=10;fontColor:#E65100;endArrow=classic;exitX=1;exitY=0.75;exitDx=0;exitDy=0;entryX=0;entryY=0.35;entryDx=0;entryDy=0;" edge="1" parent="1" source="card_master" target="zone_ext_opt">
+          <mxGeometry x="0.1" y="14" relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="945" y="400" />
+              <mxPoint x="945" y="573" />
+            </Array>
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+
+        <!-- GitHub -> Cloud Run (Deploy) -->
+        <mxCell id="edge_github_deploy" value="デプロイ" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#7E22CE;strokeWidth=1.5;dashed=1;fontSize=10;fontColor:#6B21A8;endArrow=classic;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.82;entryDx=0;entryDy=0;" edge="1" parent="1" source="card_github" target="zone_gcp">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

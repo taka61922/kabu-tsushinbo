@@ -184,6 +184,7 @@ def mask_user_settings(settings_dict: Dict[str, Any]) -> Dict[str, Any]:
         "edinet_api_key",
         "finnhub_api_key",
         "alpha_vantage_api_key",
+        "gemini_api_key",
     ]
     configured_flags = {}
     for f in secret_fields:

@@ -80,7 +80,7 @@
         <button class="nav-tab active" id="nav-tab-report" data-view="report" type="button">通信簿分析</button>
         <button class="nav-tab" id="nav-tab-market" data-view="market" type="button">マーケット概況</button>
         <button class="nav-tab" id="nav-tab-scanner" data-view="scanner" type="button">
-          一括スキャン <span class="nav-count" id="watchlist-count-badge">0</span>
+          ★ お気に入り・管理 <span class="nav-count" id="watchlist-count-badge">0</span>
         </button>
         <button class="nav-tab" id="nav-tab-compare" data-view="compare" type="button">
           銘柄比較 <span class="nav-count" id="compare-count-badge">0</span>
@@ -95,6 +95,7 @@
             <option value="value">バリュー重視</option>
             <option value="growth">グロース重視</option>
             <option value="dividend">高配当重視</option>
+            <option value="turnaround">変化点・ターンアラウンド</option>
           </select>
         </div>
         <button class="icon-btn" id="theme-toggle-btn" type="button" title="ライト／ナイトテーマ切替" aria-label="テーマ切替">
@@ -210,23 +211,78 @@
       <div id="market-overview-content" class="report-content"></div>
     </section>
 
-    <!-- VIEW 3: Watchlist & Batch Scanner -->
-    <section id="view-scanner" class="view-pane hidden" aria-label="ウォッチリスト一括スキャン">
+    <!-- VIEW 3: Favorites, 100->30 Funnel Management & Batch Scanner -->
+    <section id="view-scanner" class="view-pane hidden" aria-label="お気に入り・銘柄ファネル管理・一括スキャン">
       <div class="panel-card">
         <div class="panel-head-row">
           <div>
-            <h2 class="section-title">ウォッチリスト一括通信簿＆周期性スキャン</h2>
-            <p class="section-sub">登録銘柄の総合評価・買い判定・過去3年の月次周期性（買いの月）を一括でランキング比較します。</p>
+            <h2 class="section-title">★ お気に入り・銘柄管理（100銘柄→30銘柄ファネル）＆ 一括スキャン</h2>
+            <p class="section-sub">お気に入り（★）・ファネル段階・株の種類（グロース/プライム等）・業種分類・価格帯で絞り込み、前回チェック時との変化確認や一括スキャンができます。</p>
           </div>
           <div class="panel-actions">
-            <button id="run-batch-scan-btn" class="btn-primary" type="button">一括スキャン実行</button>
+            <button id="run-batch-scan-btn" class="btn-primary" type="button">絞り込み銘柄を一括スキャン</button>
+          </div>
+        </div>
+
+        <!-- Funnel Stage & Favorite Quick Tabs -->
+        <div class="funnel-tabs-row" id="funnel-stage-tabs">
+          <button class="funnel-tab active" data-stage="ALL" type="button">すべて <span class="f-cnt" id="fcnt-ALL">0</span></button>
+          <button class="funnel-tab fav-tab" data-stage="FAV" type="button">★ お気に入りのみ <span class="f-cnt" id="fcnt-FAV">0</span></button>
+          <button class="funnel-tab" data-stage="candidate" type="button">① 候補（100枠） <span class="f-cnt" id="fcnt-candidate">0</span></button>
+          <button class="funnel-tab" data-stage="researching" type="button">② 深掘り中 <span class="f-cnt" id="fcnt-researching">0</span></button>
+          <button class="funnel-tab" data-stage="shortlist" type="button">③ 厳選（30枠） <span class="f-cnt" id="fcnt-shortlist">0</span></button>
+          <button class="funnel-tab" data-stage="holding" type="button">④ 監視・保有 <span class="f-cnt" id="fcnt-holding">0</span></button>
+        </div>
+
+        <!-- Multi-Filter (Masking) Bar -->
+        <div class="fav-filter-bar" id="fav-filter-bar">
+          <div class="fav-filter-item">
+            <label for="filter-stock-type">株の種類・市場区分</label>
+            <select id="filter-stock-type" class="select-compact">
+              <option value="ALL">すべて</option>
+              <option value="東証プライム">東証プライム</option>
+              <option value="東証スタンダード">東証スタンダード</option>
+              <option value="東証グロース">東証グロース</option>
+              <option value="米国株">米国株</option>
+              <option value="アジア株">アジア株</option>
+              <option value="欧州株">欧州株</option>
+              <option value="ETF・ETN">ETF・ETN</option>
+              <option value="REIT">REIT</option>
+            </select>
+          </div>
+          <div class="fav-filter-item">
+            <label for="filter-sector">業種・分類</label>
+            <select id="filter-sector" class="select-compact">
+              <option value="ALL">すべての業種</option>
+            </select>
+          </div>
+          <div class="fav-filter-item">
+            <label for="filter-price-band">価格帯</label>
+            <select id="filter-price-band" class="select-compact">
+              <option value="ALL">すべての価格帯</option>
+              <option value="under500">〜500円（低位株）</option>
+              <option value="500_1500">500〜1,500円</option>
+              <option value="1500_3000">1,500〜3,000円</option>
+              <option value="3000_5000">3,000〜5,000円</option>
+              <option value="over5000">5,000円〜</option>
+              <option value="usd_under50">海外株 〜$50</option>
+              <option value="usd_50_200">海外株 $50〜$200</option>
+              <option value="usd_over200">海外株 $200〜</option>
+            </select>
+          </div>
+          <div class="fav-filter-item fav-filter-grow">
+            <label for="filter-keyword">銘柄・メモ・タグ検索</label>
+            <input type="text" id="filter-keyword" class="input-compact" placeholder="例: AI / 黒字転換 / 7203..." />
+          </div>
+          <div class="fav-filter-actions">
+            <button id="reset-fav-filters-btn" class="btn-mini" type="button">絞り込み解除</button>
           </div>
         </div>
 
         <div class="watchlist-chips-bar" id="watchlist-chips-bar"></div>
         <div id="scanner-loading" class="loading-panel compact hidden">
           <div class="loading-spinner"></div>
-          <p class="loading-title">登録銘柄を一括分析中（数秒〜十数秒かかります）...</p>
+          <p class="loading-title">絞り込み銘柄を一括分析中（数秒〜十数秒かかります）...</p>
         </div>
         <div id="scanner-results" class="scanner-table-wrap"></div>
       </div>
@@ -470,6 +526,22 @@
                 <input type="password" id="set-av-key" placeholder="任意: Alpha Vantage API Key" />
               </div>
               <div class="api-test-msg" id="test-msg-alpha_vantage"></div>
+            </div>
+
+            <div class="api-card">
+              <div class="api-card-head">
+                <div>
+                  <strong>Google Gemini API（AI分析・四季報風要約向け）</strong>
+                  <span class="api-badge" id="badge-gemini">未設定</span>
+                </div>
+                <button class="btn-mini" data-test-api="gemini" type="button">接続テスト</button>
+              </div>
+              <p class="api-desc">Google AI Studio の APIキーを設定すると、AIによる変化点要約・ニュース深掘り・厳選銘柄レポート等の新機能に対応します（個別設定にマスク保存）。</p>
+              <div class="field-box">
+                <label for="set-gemini-key">Gemini API Key</label>
+                <input type="password" id="set-gemini-key" placeholder="任意: AIzaSy...（Google AI Studio で発行）" />
+              </div>
+              <div class="api-test-msg" id="test-msg-gemini"></div>
             </div>
           </div>
         </div>

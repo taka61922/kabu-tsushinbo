@@ -612,6 +612,19 @@ def compute_report_card(bundle: Dict[str, Any], settings: Dict[str, Any]) -> Dic
     else:
         teacher = f"{name}は総合{overall_score:.1f}点（D評価・評定1）と厳しい結果です。複数項目に懸念が見られるため、明確な業績底打ちや大幅な安全域が確保できるまで見送りを推奨します。"
 
+    # Turnaround (変化点・黒字転換) & Shikiho Check-Order Quick Sheet
+    turnaround_analysis, shikiho_sheet = compute_turnaround_and_shikiho(bundle, settings)
+
+    # When user selects "turnaround" preset, blend turnaround_score into overall score
+    if settings.get("preset") == "turnaround" and turnaround_analysis.get("score", 0) >= 35:
+        t_score = float(turnaround_analysis["score"])
+        overall_score = round(_clamp(overall_score * 0.78 + t_score * 0.22), 1)
+        overall_grade, overall_rating_5 = score_to_grade(overall_score)
+        teacher = (
+            f"【変化点・ターンアラウンド評価】{teacher} "
+            f"変化点スコアは {t_score:.0f}点（{turnaround_analysis.get('label', '')}）です。"
+        )
+
     return {
         "overall_score": overall_score,
         "overall_grade": overall_grade,
@@ -620,4 +633,382 @@ def compute_report_card(bundle: Dict[str, Any], settings: Dict[str, Any]) -> Dic
         "strengths": strengths[:5],
         "risks": risks[:5],
         "pillars": pillars,
+        "turnaround_analysis": turnaround_analysis,
+        "shikiho_sheet": shikiho_sheet,
     }
+
+
+_SHIKIHO_KEYWORDS: List[Tuple[str, str]] = [
+    ("黒字転換", "turnaround"),
+    ("黒字化", "turnaround"),
+    ("黒字定着", "turnaround"),
+    ("構造改革", "turnaround"),
+    ("事業売却", "turnaround"),
+    ("リストラ", "turnaround"),
+    ("不採算", "turnaround"),
+    ("上方修正", "catalyst"),
+    ("増額", "catalyst"),
+    ("最高益", "catalyst"),
+    ("続伸", "catalyst"),
+    ("上振れ", "catalyst"),
+    ("過去最高", "catalyst"),
+    ("増配", "catalyst"),
+    ("自社株買い", "catalyst"),
+    ("生成AI", "theme"),
+    ("AI", "theme"),
+    ("データセンター", "theme"),
+    ("半導体", "theme"),
+    ("turnaround", "turnaround"),
+    ("restructuring", "turnaround"),
+    ("profitability", "turnaround"),
+    ("raises guidance", "catalyst"),
+    ("record revenue", "catalyst"),
+    ("record profit", "catalyst"),
+    ("buyback", "catalyst"),
+]
+
+
+def compute_turnaround_and_shikiho(
+    bundle: Dict[str, Any],
+    settings: Dict[str, Any],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Compute Proposal 1 (Turnaround / Change-Point Detection) & Proposal 2 (Shikiho Check-Order Sheet)."""
+    info = bundle.get("info") or {}
+    trends = bundle.get("annual_trends") or []
+    news_items = bundle.get("news_disclosures") or []
+    jq = bundle.get("jquants_enrichment") or {}
+    currency = bundle.get("currency", "JPY")
+    csym = bundle.get("currency_symbol", "¥")
+    current_price = float(bundle.get("current_price") or 0.0)
+    market_cap = _safe_float(info.get("marketCap"))
+
+    # --- Extract latest & prior annual figures ---
+    # annual_trends is sorted oldest -> newest
+    rev_list = [(t.get("year"), _safe_float(t.get("revenue"))) for t in trends if _safe_float(t.get("revenue")) is not None]
+    op_list = [(t.get("year"), _safe_float(t.get("operating_income"))) for t in trends if _safe_float(t.get("operating_income")) is not None]
+    ni_list = [(t.get("year"), _safe_float(t.get("net_income"))) for t in trends if _safe_float(t.get("net_income")) is not None]
+    ocf_list = [(t.get("year"), _safe_float(t.get("operating_cash_flow"))) for t in trends if _safe_float(t.get("operating_cash_flow")) is not None]
+    eq_list = [
+        (t.get("year"), _safe_float(t.get("stockholders_equity")), _safe_float(t.get("total_assets")))
+        for t in trends
+        if _safe_float(t.get("stockholders_equity")) is not None and _safe_float(t.get("total_assets"))
+    ]
+
+    prev_rev = rev_list[-2][1] if len(rev_list) >= 2 else None
+    curr_rev = rev_list[-1][1] if len(rev_list) >= 1 else _safe_float(info.get("totalRevenue"))
+    rev_yoy = round(((curr_rev - prev_rev) / abs(prev_rev)) * 100.0, 1) if (prev_rev and curr_rev is not None and abs(prev_rev) > 0) else (
+        round(_safe_float(info.get("revenueGrowth")) * 100.0, 1) if _safe_float(info.get("revenueGrowth")) is not None else None
+    )
+
+    prev_op = op_list[-2][1] if len(op_list) >= 2 else None
+    curr_op = op_list[-1][1] if len(op_list) >= 1 else None
+    op_yoy = round(((curr_op - prev_op) / abs(prev_op)) * 100.0, 1) if (prev_op and curr_op is not None and abs(prev_op) > 0) else None
+
+    # Optional J-Quants V2 forecast operating income
+    jq_fop = _safe_float(jq.get("forecast_operating_profit"))
+
+    prev_ni = ni_list[-2][1] if len(ni_list) >= 2 else None
+    curr_ni = ni_list[-1][1] if len(ni_list) >= 1 else None
+    ni_yoy = round(((curr_ni - prev_ni) / abs(prev_ni)) * 100.0, 1) if (prev_ni and curr_ni is not None and abs(prev_ni) > 0) else None
+
+    trailing_eps = _safe_float(info.get("trailingEps"))
+    forward_eps = _safe_float(info.get("forwardEps"))
+    eps_growth_pct: Optional[float] = None
+    if trailing_eps is not None and forward_eps is not None and abs(trailing_eps) > 0.01:
+        eps_growth_pct = round(((forward_eps - trailing_eps) / abs(trailing_eps)) * 100.0, 1)
+    elif _safe_float(info.get("earningsGrowth")) is not None:
+        eps_growth_pct = round(float(info["earningsGrowth"]) * 100.0, 1)
+
+    roe_raw = _safe_float(info.get("returnOnEquity"))
+    roe_pct = round(roe_raw * 100.0, 1) if roe_raw is not None else None
+    if roe_pct is None and curr_ni is not None and eq_list and eq_list[-1][1] and eq_list[-1][1] > 0:
+        roe_pct = round((curr_ni / eq_list[-1][1]) * 100.0, 1)
+
+    equity_ratio_pct: Optional[float] = None
+    if eq_list and eq_list[-1][2] and eq_list[-1][2] > 0:
+        equity_ratio_pct = round((eq_list[-1][1] / eq_list[-1][2]) * 100.0, 1)
+
+    ocf_latest = ocf_list[-1][1] if ocf_list else _safe_float(info.get("operatingCashflow"))
+
+    # --- Keyword scan across news & company summary ---
+    corpus = " ".join(
+        [str(n.get("title") or "") for n in news_items[:15]]
+        + [str(info.get("longBusinessSummary") or "")[:600]]
+    )
+    corpus_lower = corpus.lower()
+    matched_kw: List[Dict[str, str]] = []
+    seen_kw = set()
+    for kw, cat in _SHIKIHO_KEYWORDS:
+        if kw.lower() in corpus_lower and kw not in seen_kw:
+            seen_kw.add(kw)
+            matched_kw.append({"word": kw, "category": cat})
+
+    # ================= PROPOSAL 1: Turnaround / Change-Point Analysis =================
+    t_score = 0.0
+    signals: List[Dict[str, str]] = []
+    has_core_recovery = False
+
+    # 1. Operating income turnaround (赤字 → 黒字)
+    if prev_op is not None and curr_op is not None:
+        if prev_op < 0 and curr_op > 0:
+            t_score += 32
+            has_core_recovery = True
+            signals.append({
+                "tag": "営業黒字転換",
+                "impact": "high",
+                "title": "本業（営業利益）が赤字から黒字へ転換",
+                "detail": f"前期 {_format_large_currency(prev_op, currency, csym)} → 直近 {_format_large_currency(curr_op, currency, csym)} と収益構造が好転しています。",
+            })
+        elif prev_op < 0 and curr_op < 0 and abs(curr_op) <= abs(prev_op) * 0.65:
+            shrink = round((1.0 - abs(curr_op) / abs(prev_op)) * 100.0, 1)
+            t_score += 18
+            has_core_recovery = True
+            signals.append({
+                "tag": "営業赤字大幅縮小",
+                "impact": "medium",
+                "title": f"営業赤字が前年比 {shrink:.0f}% 縮小",
+                "detail": f"前期 {_format_large_currency(prev_op, currency, csym)} → 直近 {_format_large_currency(curr_op, currency, csym)}。黒字定着への転換点に注目。",
+            })
+        elif prev_op > 0 and curr_op > prev_op * 1.45:
+            t_score += 20
+            has_core_recovery = True
+            signals.append({
+                "tag": "営業益急拡大",
+                "impact": "high",
+                "title": f"営業利益が前年比 +{op_yoy:.1f}% と急伸",
+                "detail": f"前期 {_format_large_currency(prev_op, currency, csym)} → 直近 {_format_large_currency(curr_op, currency, csym)}。",
+            })
+        elif prev_op > 0 and curr_op > prev_op * 1.18:
+            t_score += 10
+            signals.append({
+                "tag": "営業増益基調",
+                "impact": "low",
+                "title": f"営業利益が前年比 +{op_yoy:.1f}% と堅調に伸長",
+                "detail": f"前期 {_format_large_currency(prev_op, currency, csym)} → 直近 {_format_large_currency(curr_op, currency, csym)}。",
+            })
+
+    # 1b. J-Quants forecast operating profit turnaround
+    if jq_fop is not None and curr_op is not None and curr_op < 0 and jq_fop > 0:
+        t_score += 24
+        has_core_recovery = True
+        signals.append({
+            "tag": "会社予想・黒字転換",
+            "impact": "high",
+            "title": "J-Quants公式 会社予想で営業黒字転換見込み",
+            "detail": f"実績 {_format_large_currency(curr_op, currency, csym)} → 会社予想 {_format_large_currency(jq_fop, currency, csym)}。",
+        })
+
+    # 2. Net income turnaround
+    if prev_ni is not None and curr_ni is not None:
+        if prev_ni < 0 and curr_ni > 0:
+            t_score += 22
+            has_core_recovery = True
+            signals.append({
+                "tag": "最終黒字転換",
+                "impact": "high",
+                "title": "最終損益（純利益）が黒字転換",
+                "detail": f"前期 {_format_large_currency(prev_ni, currency, csym)} → 直近 {_format_large_currency(curr_ni, currency, csym)}。",
+            })
+        elif prev_ni < 0 and curr_ni < 0 and abs(curr_ni) <= abs(prev_ni) * 0.55:
+            shrink = round((1.0 - abs(curr_ni) / abs(prev_ni)) * 100.0, 1)
+            t_score += 14
+            has_core_recovery = True
+            signals.append({
+                "tag": "最終赤字縮小",
+                "impact": "medium",
+                "title": f"最終赤字が前年比 {shrink:.0f}% 縮小",
+                "detail": "悪材料出尽くし・構造改革の進展兆候として注視できます。",
+            })
+
+    # 3. EPS turnaround or sharp jump
+    if trailing_eps is not None and forward_eps is not None:
+        if trailing_eps <= 0 and forward_eps > 0:
+            t_score += 28
+            has_core_recovery = True
+            signals.append({
+                "tag": "EPS黒字転換予想",
+                "impact": "high",
+                "title": "一株利益（EPS）が今期プラス転換見込み",
+                "detail": f"実績EPS {csym}{trailing_eps:,.1f} → 予想EPS {csym}{forward_eps:,.1f}。株価見直し買いの強い起爆剤になりやすい局面です。",
+            })
+        elif trailing_eps > 0 and eps_growth_pct is not None and eps_growth_pct >= 30:
+            t_score += 18
+            has_core_recovery = True
+            signals.append({
+                "tag": "EPS急伸予想",
+                "impact": "high",
+                "title": f"予想EPSが実績比 +{eps_growth_pct:.1f}% と大幅伸長",
+                "detail": f"実績EPS {csym}{trailing_eps:,.1f} → 予想EPS {csym}{forward_eps:,.1f}（PER拡大・株価跳ね上げ要因）。",
+            })
+        elif trailing_eps > 0 and eps_growth_pct is not None and eps_growth_pct >= 12:
+            t_score += 8
+            signals.append({
+                "tag": "EPS増益予想",
+                "impact": "low",
+                "title": f"予想EPSが実績比 +{eps_growth_pct:.1f}% 増益見込み",
+                "detail": f"実績EPS {csym}{trailing_eps:,.1f} → 予想EPS {csym}{forward_eps:,.1f}。",
+            })
+
+    # 4. Small-cap / low-price multiplier (ユニチカ型：小型×低位×変化点)
+    is_small_cap = False
+    if market_cap is not None:
+        if currency == "JPY" and market_cap < 500e8:  # < 500億円
+            is_small_cap = True
+        elif currency != "JPY" and market_cap < 1.5e9:
+            is_small_cap = True
+    if is_small_cap and has_core_recovery:
+        t_score += 14
+        signals.append({
+            "tag": "小型変化株",
+            "impact": "medium",
+            "title": "時価総額が小型で変化時の上値余地が大きい",
+            "detail": f"時価総額 {_format_large_currency(market_cap, currency, csym)}。業績好転が株価に織り込まれると急騰しやすいサイズです。",
+        })
+    if currency == "JPY" and 0 < current_price <= 600 and has_core_recovery:
+        t_score += 8
+        signals.append({
+            "tag": "低位株初動",
+            "impact": "medium",
+            "title": f"株価 {csym}{current_price:,.0f} の低位圏×業績回復",
+            "detail": "悪材料が織り込まれやすい低位水準での好転は資金が集まりやすい傾向があります。",
+        })
+
+    # 5. Catalyst / restructuring keywords
+    turnaround_kws = [k["word"] for k in matched_kw if k["category"] == "turnaround"]
+    catalyst_kws = [k["word"] for k in matched_kw if k["category"] in ("catalyst", "theme")]
+    if turnaround_kws:
+        t_score += min(16, 8 + len(turnaround_kws) * 4)
+        signals.append({
+            "tag": "構造改革ワード",
+            "impact": "medium",
+            "title": f"ニュース・開示に変化点ワードを検知（{', '.join(turnaround_kws[:4])}）",
+            "detail": "リストラ・事業売却・黒字化などの企業体質変化の動きが見られます。",
+        })
+    elif catalyst_kws:
+        t_score += min(10, 4 + len(catalyst_kws) * 2)
+        signals.append({
+            "tag": "前向きキーワード",
+            "impact": "low",
+            "title": f"注目テーマ・好材料ワードを検知（{', '.join(catalyst_kws[:4])}）",
+            "detail": "直近ニュース・事業概要に前向きなカタリストが含まれています。",
+        })
+
+    t_score = round(_clamp(t_score), 1)
+    if t_score >= 58:
+        t_level = "strong"
+        t_label = "🔥 強い変化点・ターンアラウンド候補"
+        t_headline = "「悪いものが良くなる」典型的な変化点シグナルが複数点灯しています。"
+    elif t_score >= 32:
+        t_level = "moderate"
+        t_label = "⚡ 業績回復・変化シグナルあり"
+        t_headline = "利益回復やEPS伸長、前向きカタリストの変化兆候が見られます。"
+    elif t_score >= 15:
+        t_level = "watch"
+        t_label = "👀 一部変化の兆し"
+        t_headline = "大きな転換点には至っていませんが、一部に改善・成長の動きがあります。"
+    else:
+        t_level = "none"
+        t_label = "— 通常推移（変化点シグナルなし）"
+        t_headline = "現時点で顕著な黒字転換・急回復シグナルは検出されていません。"
+
+    turnaround_analysis = {
+        "score": t_score,
+        "level": t_level,
+        "label": t_label,
+        "headline": t_headline,
+        "signals": signals[:6],
+        "matched_keywords": matched_kw[:8],
+    }
+
+    # ================= PROPOSAL 2: Shikiho Check-Order Quick Sheet =================
+    # Size classification
+    if market_cap is None:
+        size_label = "不明"
+    elif currency == "JPY":
+        size_label = (
+            "超小型（〜300億）" if market_cap < 300e8 else
+            "小型（300〜1,000億）" if market_cap < 1000e8 else
+            "中型（1,000〜5,000億）" if market_cap < 5000e8 else
+            "大型（5,000億〜）"
+        )
+    else:
+        size_label = (
+            "小型（<$2B）" if market_cap < 2e9 else
+            "中型（$2B〜$10B）" if market_cap < 10e9 else
+            "大型（$10B〜）"
+        )
+
+    rev_ok = rev_yoy is not None and rev_yoy > 0
+    op_ok = (prev_op is not None and curr_op is not None and ((prev_op < 0 and curr_op > 0) or curr_op > prev_op)) or (
+        jq_fop is not None and curr_op is not None and jq_fop > curr_op
+    )
+    eps_ok = (trailing_eps is not None and forward_eps is not None and forward_eps > trailing_eps) or (
+        eps_growth_pct is not None and eps_growth_pct > 0
+    )
+    ocf_ok = ocf_latest is not None and ocf_latest > 0
+    roe_ok = roe_pct is not None and roe_pct >= 10.0
+
+    checks = [
+        {"id": "revenue", "label": "売上高（利益の源泉）が伸長", "passed": rev_ok, "value": f"{rev_yoy:+.1f}%" if rev_yoy is not None else "—"},
+        {"id": "op_income", "label": "営業利益が伸長／黒字転換", "passed": op_ok, "value": (f"{op_yoy:+.1f}%" if op_yoy is not None else ("黒字転換" if (prev_op and prev_op < 0 and curr_op and curr_op > 0) else "—"))},
+        {"id": "eps", "label": "一株利益（EPS）が伸長予想", "passed": eps_ok, "value": f"{eps_growth_pct:+.1f}%" if eps_growth_pct is not None else "—"},
+        {"id": "ocf", "label": "営業キャッシュフローが黒字", "passed": ocf_ok, "value": _format_large_currency(ocf_latest, currency, csym)},
+        {"id": "roe", "label": "ROE 10%以上（稼ぐ効率）", "passed": roe_ok, "value": f"{roe_pct:.1f}%" if roe_pct is not None else "—"},
+    ]
+    passed_count = sum(1 for c in checks if c["passed"])
+
+    shikiho_sheet = {
+        "step1_keywords": [k["word"] for k in matched_kw[:6]],
+        "step1_headline": news_items[0].get("title") if news_items else "直近ニュース未取得",
+        "step2_market_cap": _format_large_currency(market_cap, currency, csym),
+        "step2_size_label": size_label,
+        "step2_equity_ratio_pct": equity_ratio_pct,
+        "step3_roe_pct": roe_pct,
+        "step3_ocf": _format_large_currency(ocf_latest, currency, csym),
+        "step3_ocf_positive": ocf_ok,
+        "step4_table": [
+            {
+                "label": "売上高（最重要）",
+                "prev": _format_large_currency(prev_rev, currency, csym),
+                "curr": _format_large_currency(curr_rev, currency, csym),
+                "change": f"{rev_yoy:+.1f}%" if rev_yoy is not None else "—",
+                "positive": rev_ok,
+            },
+            {
+                "label": "営業利益",
+                "prev": _format_large_currency(prev_op, currency, csym),
+                "curr": _format_large_currency(curr_op, currency, csym),
+                "change": (
+                    "黒字転換" if (prev_op is not None and prev_op < 0 and curr_op is not None and curr_op > 0)
+                    else (f"{op_yoy:+.1f}%" if op_yoy is not None else "—")
+                ),
+                "positive": op_ok,
+            },
+            {
+                "label": "純利益",
+                "prev": _format_large_currency(prev_ni, currency, csym),
+                "curr": _format_large_currency(curr_ni, currency, csym),
+                "change": (
+                    "黒字転換" if (prev_ni is not None and prev_ni < 0 and curr_ni is not None and curr_ni > 0)
+                    else (f"{ni_yoy:+.1f}%" if ni_yoy is not None else "—")
+                ),
+                "positive": (ni_yoy is not None and ni_yoy > 0) or (prev_ni is not None and prev_ni < 0 and curr_ni is not None and curr_ni > 0),
+            },
+            {
+                "label": "一株利益（EPS）",
+                "prev": f"{csym}{trailing_eps:,.1f}" if trailing_eps is not None else "—",
+                "curr": f"{csym}{forward_eps:,.1f} (予)" if forward_eps is not None else "—",
+                "change": (
+                    "黒字転換" if (trailing_eps is not None and trailing_eps <= 0 and forward_eps is not None and forward_eps > 0)
+                    else (f"{eps_growth_pct:+.1f}%" if eps_growth_pct is not None else "—")
+                ),
+                "positive": eps_ok,
+            },
+        ],
+        "checks": checks,
+        "passed_count": passed_count,
+        "total_checks": len(checks),
+    }
+
+    return turnaround_analysis, shikiho_sheet
+

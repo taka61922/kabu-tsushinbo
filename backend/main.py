@@ -32,7 +32,7 @@ from .firebase_service import (
     save_user_watchlist,
 )
 from .jpx_market_data import get_major_indices_ohlc, get_market_overview, get_stock_jpx_context
-from .market_catalog import get_jpx_master_info, refresh_jpx_master, resolve_query_to_symbol, search_stocks
+from .market_catalog import get_catalog_entry, get_jpx_master_info, refresh_jpx_master, resolve_query_to_symbol, search_stocks
 from .models import (
     AnnualTrendPoint,
     BatchScanRequest,
@@ -42,6 +42,7 @@ from .models import (
     SearchResult,
     SettingsUpdateRequest,
     WatchlistItem,
+    WatchlistPatchRequest,
 )
 from .scoring_engine import _format_large_currency, _safe_float, compute_report_card
 from .seasonality_engine import compute_seasonality
@@ -126,6 +127,8 @@ async def build_report_card(
     if jpx_ctx.get("earnings_schedule") or jpx_ctx.get("short_positions"):
         sources_used.append("JPX公式公開データ（決算予定・空売り残高・3〜6hキャッシュ）")
 
+    stock_type = _derive_stock_type(bundle["market"], bundle.get("market_label") or "")
+
     return ReportCardResponse(
         symbol=bundle["symbol"],
         name=bundle["name"],
@@ -162,7 +165,34 @@ async def build_report_card(
         latest_ohlc=bundle.get("latest_ohlc") or {},
         jpx_context=jpx_ctx,
         benchmark_comparison=benchmark_comparison,
+        stock_type=stock_type,
+        turnaround_analysis=score_res.get("turnaround_analysis") or {},
+        shikiho_sheet=score_res.get("shikiho_sheet") or {},
     )
+
+
+def _derive_stock_type(market: str, market_label: str) -> str:
+    m = (market or "").upper()
+    lbl = market_label or ""
+    if m == "JP":
+        if "プライム" in lbl:
+            return "東証プライム"
+        if "スタンダード" in lbl:
+            return "東証スタンダード"
+        if "グロース" in lbl:
+            return "東証グロース"
+        if "ETF" in lbl or "ETN" in lbl:
+            return "ETF・ETN"
+        if "REIT" in lbl or "不動産" in lbl:
+            return "REIT"
+        return "日本株（その他）"
+    if m == "US":
+        return "米国株"
+    if m in ("HK", "TW", "KR", "SG", "IN", "TH", "MY", "ID", "VN", "PH"):
+        return "アジア株"
+    if m == "EU":
+        return "欧州株"
+    return "その他海外株"
 
 
 # ---------------- Public Endpoints (Health & Public Firebase Web Config) ----------------
@@ -284,6 +314,11 @@ async def api_batch_scan(
                 "primary_buy_month": rc.seasonality.primary_buy_month,
                 "is_currently_buy_season": rc.seasonality.is_currently_buy_season,
                 "best_pair_corr": rc.seasonality.best_pair.combined_corr if rc.seasonality.best_pair else None,
+                "turnaround_score": (rc.turnaround_analysis or {}).get("score", 0),
+                "turnaround_level": (rc.turnaround_analysis or {}).get("level", "none"),
+                "stock_type": rc.stock_type,
+                "sector": rc.sector,
+                "shikiho_passed": (rc.shikiho_sheet or {}).get("passed_count"),
             }
         except Exception as exc:
             return {"ok": False, "symbol": sym, "error": str(exc)}
@@ -346,6 +381,7 @@ async def api_update_settings(
                 "edinet_api_key",
                 "finnhub_api_key",
                 "alpha_vantage_api_key",
+                "gemini_api_key",
             ):
                 continue
             clean_ds[k] = v
@@ -370,9 +406,44 @@ async def api_test_provider(
     return await test_external_api_connection(provider, settings.get("data_sources", {}))
 
 
+def _normalize_watchlist_item(raw: Dict[str, Any]) -> WatchlistItem:
+    sym = str(raw.get("symbol") or "").upper().strip()
+    mkt = str(raw.get("market") or "US").upper().strip()
+    sector = raw.get("sector")
+    stock_type = raw.get("stock_type")
+    if not stock_type or not sector:
+        cat = get_catalog_entry(sym)
+        if cat:
+            if not sector and cat.get("sector"):
+                sector = cat["sector"]
+            if not stock_type:
+                stock_type = _derive_stock_type(cat.get("market") or mkt, cat.get("market_label") or "")
+    if not stock_type:
+        stock_type = _derive_stock_type(mkt, "")
+    stage = str(raw.get("stage") or "candidate")
+    if stage not in ("candidate", "researching", "shortlist", "holding"):
+        stage = "candidate"
+    return WatchlistItem(
+        symbol=sym,
+        name=str(raw.get("name") or sym),
+        market=mkt,
+        favorite=bool(raw.get("favorite", False)),
+        stage=stage,
+        sector=sector,
+        stock_type=stock_type,
+        price=_safe_float(raw.get("price")),
+        currency=raw.get("currency") or ("JPY" if mkt == "JP" else "USD"),
+        currency_symbol=raw.get("currency_symbol") or ("¥" if mkt == "JP" else "$"),
+        memo=str(raw.get("memo") or ""),
+        tags=[str(t) for t in (raw.get("tags") or []) if str(t).strip()][:10],
+        last_snapshot=raw.get("last_snapshot") if isinstance(raw.get("last_snapshot"), dict) else None,
+        updated_at=raw.get("updated_at") or "",
+    )
+
+
 @app.get("/api/watchlist", response_model=List[WatchlistItem])
 async def api_get_watchlist(user: AuthUser = Depends(require_allowed_user)) -> List[WatchlistItem]:
-    return [WatchlistItem(**item) for item in load_user_watchlist(user)]
+    return [_normalize_watchlist_item(item) for item in load_user_watchlist(user)]
 
 
 @app.post("/api/watchlist", response_model=List[WatchlistItem])
@@ -380,12 +451,58 @@ async def api_add_watchlist(
     item: WatchlistItem,
     user: AuthUser = Depends(require_allowed_user),
 ) -> List[WatchlistItem]:
-    items = load_user_watchlist(user)
-    sym = item.symbol.upper()
-    if not any(x["symbol"].upper() == sym for x in items):
-        items.insert(0, {"symbol": sym, "name": item.name, "market": item.market})
-        save_user_watchlist(user, items)
-    return [WatchlistItem(**x) for x in items]
+    items = [dict(x) for x in load_user_watchlist(user)]
+    sym = item.symbol.upper().strip()
+    now_str = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
+    new_rec = _normalize_watchlist_item(item.model_dump()).model_dump()
+    new_rec["updated_at"] = now_str
+    idx = next((i for i, x in enumerate(items) if str(x.get("symbol", "")).upper() == sym), None)
+    if idx is not None:
+        merged = dict(items[idx])
+        merged.update({k: v for k, v in new_rec.items() if v is not None and v != ""})
+        merged["favorite"] = item.favorite
+        merged["stage"] = new_rec["stage"]
+        if item.memo is not None:
+            merged["memo"] = item.memo
+        if item.tags:
+            merged["tags"] = new_rec["tags"]
+        if item.last_snapshot:
+            merged["last_snapshot"] = item.last_snapshot
+        merged["updated_at"] = now_str
+        items[idx] = merged
+    else:
+        items.insert(0, new_rec)
+    save_user_watchlist(user, items)
+    return [_normalize_watchlist_item(x) for x in items]
+
+
+@app.patch("/api/watchlist/{symbol}", response_model=List[WatchlistItem])
+async def api_patch_watchlist(
+    symbol: str,
+    patch: WatchlistPatchRequest,
+    user: AuthUser = Depends(require_allowed_user),
+) -> List[WatchlistItem]:
+    items = [dict(x) for x in load_user_watchlist(user)]
+    sym = symbol.upper().strip()
+    now_str = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
+    idx = next((i for i, x in enumerate(items) if str(x.get("symbol", "")).upper() == sym), None)
+    patch_dict = patch.model_dump(exclude_unset=True)
+    if idx is not None:
+        rec = dict(items[idx])
+        rec.update(patch_dict)
+        rec["updated_at"] = now_str
+        items[idx] = _normalize_watchlist_item(rec).model_dump()
+    else:
+        base = {
+            "symbol": sym,
+            "name": patch_dict.get("name") or sym,
+            "market": patch_dict.get("market") or ("JP" if sym.endswith(".T") else "US"),
+            **patch_dict,
+            "updated_at": now_str,
+        }
+        items.insert(0, _normalize_watchlist_item(base).model_dump())
+    save_user_watchlist(user, items)
+    return [_normalize_watchlist_item(x) for x in items]
 
 
 @app.delete("/api/watchlist/{symbol}", response_model=List[WatchlistItem])
@@ -393,10 +510,10 @@ async def api_delete_watchlist(
     symbol: str,
     user: AuthUser = Depends(require_allowed_user),
 ) -> List[WatchlistItem]:
-    sym = symbol.upper()
-    items = [x for x in load_user_watchlist(user) if x["symbol"].upper() != sym]
+    sym = symbol.upper().strip()
+    items = [x for x in load_user_watchlist(user) if str(x.get("symbol", "")).upper() != sym]
     save_user_watchlist(user, items)
-    return [WatchlistItem(**x) for x in items]
+    return [_normalize_watchlist_item(x) for x in items]
 
 
 # ---------------- Admin-Only Allowlist Management Endpoints ----------------

@@ -356,12 +356,22 @@ def get_catalog_entry(symbol: str) -> Optional[Dict[str, str]]:
     if row:
         s_code, name_ja, name_en, market, sector, _ = row
         m = RAKUTEN_MARKETS[market]
+        market_label = m["label"]
+        if market == "JP":
+            _load_jpx_master()
+            jpx = _JPX_BY_SYMBOL.get(sym)
+            if jpx and jpx.get("segment"):
+                seg_short = jpx["segment"].replace("（内国株式）", "").replace("（外国株式）", "")
+                if seg_short:
+                    market_label = f"日本株（東証{seg_short}）"
+                if not sector and jpx.get("sector"):
+                    sector = jpx["sector"]
         return {
             "symbol": s_code,
             "name": name_ja,
             "name_en": name_en,
             "market": market,
-            "market_label": m["label"],
+            "market_label": market_label,
             "rakuten_category": m["rakuten_category"],
             "flag": m["flag"],
             "sector": sector,

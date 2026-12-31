@@ -196,12 +196,41 @@ class ReportCardResponse(BaseModel):
     latest_ohlc: Dict[str, Any] = Field(default_factory=dict)
     jpx_context: Dict[str, Any] = Field(default_factory=dict)
     benchmark_comparison: Dict[str, Any] = Field(default_factory=dict)
+    stock_type: Optional[str] = None
+    turnaround_analysis: Dict[str, Any] = Field(default_factory=dict)
+    shikiho_sheet: Dict[str, Any] = Field(default_factory=dict)
 
 
 class WatchlistItem(BaseModel):
     symbol: str
     name: str
     market: str
+    favorite: bool = False
+    stage: str = "candidate"  # candidate | researching | shortlist | holding
+    sector: Optional[str] = None
+    stock_type: Optional[str] = None
+    price: Optional[float] = None
+    currency: Optional[str] = None
+    currency_symbol: Optional[str] = None
+    memo: str = ""
+    tags: List[str] = Field(default_factory=list)
+    last_snapshot: Optional[Dict[str, Any]] = None
+    updated_at: Optional[str] = None
+
+
+class WatchlistPatchRequest(BaseModel):
+    name: Optional[str] = None
+    market: Optional[str] = None
+    favorite: Optional[bool] = None
+    stage: Optional[str] = None
+    sector: Optional[str] = None
+    stock_type: Optional[str] = None
+    price: Optional[float] = None
+    currency: Optional[str] = None
+    currency_symbol: Optional[str] = None
+    memo: Optional[str] = None
+    tags: Optional[List[str]] = None
+    last_snapshot: Optional[Dict[str, Any]] = None
 
 
 class SettingsUpdateRequest(BaseModel):

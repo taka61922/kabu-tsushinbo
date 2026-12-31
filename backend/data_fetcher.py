@@ -812,6 +812,18 @@ async def test_external_api_connection(provider: str, ds_cfg: Dict[str, Any]) ->
                     return {"ok": True, "message": "Alpha Vantage API 接続成功"}
                 return {"ok": False, "message": f"Alpha Vantage接続失敗 (HTTP {r.status_code})"}
 
+            if provider == "gemini":
+                key = (ds_cfg.get("gemini_api_key") or "").strip()
+                if not key:
+                    return {"ok": False, "message": "Gemini APIキーが未設定です"}
+                r = await client.get(
+                    "https://generativelanguage.googleapis.com/v1beta/models",
+                    params={"key": key},
+                )
+                if r.status_code == 200 and isinstance(r.json().get("models"), list):
+                    return {"ok": True, "message": "Gemini API 接続成功（AI分析機能が利用可能になります）"}
+                return {"ok": False, "message": f"Gemini API接続失敗 (HTTP {r.status_code}) — APIキーをご確認ください"}
+
             return {"ok": False, "message": f"未対応のプロバイダー: {provider}"}
     except Exception as exc:
         return {"ok": False, "message": f"接続エラー: {exc}"}

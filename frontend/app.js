@@ -19,6 +19,13 @@
     firebaseUser: null,
     userProfile: null,
     allowedUsers: [],
+    favFilters: {
+      stage: "ALL",
+      stockType: "ALL",
+      sector: "ALL",
+      priceBand: "ALL",
+      keyword: "",
+    },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -570,11 +577,19 @@
   /* ---------------- Render Full Stock Report Card ---------------- */
 
   function renderReportCard(r) {
-    const inWatchlist = state.watchlist.some((w) => w.symbol.toUpperCase() === r.symbol.toUpperCase());
+    const wlItem = state.watchlist.find((w) => w.symbol.toUpperCase() === r.symbol.toUpperCase()) || null;
+    const inWatchlist = Boolean(wlItem);
+    const isFav = Boolean(wlItem && wlItem.favorite);
+    const curStage = (wlItem && wlItem.stage) || "candidate";
+    const curMemo = (wlItem && wlItem.memo) || "";
+    const curTags = (wlItem && Array.isArray(wlItem.tags) ? wlItem.tags.join(", ") : "");
+    const prevSnap = (wlItem && wlItem.last_snapshot) || null;
     const inCompare = state.compareList.some((c) => c.symbol.toUpperCase() === r.symbol.toUpperCase());
     const chgClass = r.change_pct == null ? "" : r.change_pct >= 0 ? "up" : "down";
     const v = r.valuation;
     const s = r.seasonality;
+    const ta = r.turnaround_analysis || {};
+    const sh = r.shikiho_sheet || {};
 
     const categoryLabels = {
       disclosure: "適時・法定開示",
@@ -585,15 +600,37 @@
     };
     const sentLabels = { positive: "好材料", negative: "懸念", neutral: "中立" };
 
+    const snapDiffHtml = (() => {
+      if (!prevSnap || !prevSnap.checked_at) return "";
+      const prevPrice = Number(prevSnap.price);
+      const priceDiffPct = prevPrice > 0 ? ((r.current_price - prevPrice) / prevPrice) * 100 : null;
+      const scoreDiff = prevSnap.overall_score != null ? Number((r.overall_score - Number(prevSnap.overall_score)).toFixed(1)) : null;
+      const taDiff = prevSnap.turnaround_score != null && ta.score != null ? Number((ta.score - Number(prevSnap.turnaround_score)).toFixed(1)) : null;
+      return `
+        <div class="snapshot-diff-banner">
+          <div class="snap-diff-head">
+            <strong>📊 前回チェック時（${escHtml(prevSnap.checked_at)}）からの変化トラッカー</strong>
+            <span class="snap-diff-sub">継続観察で企業の変化を自動比較</span>
+          </div>
+          <div class="snap-diff-metrics">
+            <span>株価: ${fmtPrice(prevPrice, r.currency_symbol, r.currency)} → <strong>${fmtPrice(r.current_price, r.currency_symbol, r.currency)}</strong> ${priceDiffPct != null ? `<em class="${priceDiffPct >= 0 ? "up" : "down"}">(${fmtPct(priceDiffPct)})</em>` : ""}</span>
+            <span>総合点: ${prevSnap.overall_grade || ""} ${prevSnap.overall_score ?? "—"}点 → <strong>${escHtml(r.overall_grade)} ${r.overall_score.toFixed(1)}点</strong> ${scoreDiff != null ? `<em class="${scoreDiff >= 0 ? "up" : "down"}">(${scoreDiff >= 0 ? "+" : ""}${scoreDiff}pt)</em>` : ""}</span>
+            ${taDiff != null ? `<span>変化点: ${prevSnap.turnaround_score}点 → <strong>${ta.score}点</strong> <em class="${taDiff >= 0 ? "up" : "down"}">(${taDiff >= 0 ? "+" : ""}${taDiff}pt)</em></span>` : ""}
+          </div>
+        </div>
+      `;
+    })();
+
     $("report-content").innerHTML = `
       <!-- A. Masthead & Overall Report Card -->
       <section class="panel-card report-masthead">
         <div class="company-head-row">
           <div>
             <div class="company-badges">
-              <span class="badge-market">${escHtml(r.flag)} ${escHtml(r.rakuten_category)} / ${escHtml(r.market_label)}</span>
+              <span class="badge-market">${escHtml(r.flag)} ${escHtml(r.stock_type || r.rakuten_category)}</span>
               <span class="badge-ticker">${escHtml(r.symbol)}</span>
               ${r.sector ? `<span class="badge-sector">${escHtml(r.sector)}${r.industry ? ` · ${escHtml(r.industry)}` : ""}</span>` : ""}
+              ${ta.level && ta.level !== "none" ? `<span class="badge-turnaround ta-${escHtml(ta.level)}">${escHtml(ta.label)} (${ta.score}点)</span>` : ""}
             </div>
             <h2 class="company-name-main">${escHtml(r.name)}</h2>
             ${r.name_en && r.name_en !== r.name ? `<div class="company-name-sub">${escHtml(r.name_en)}</div>` : ""}
@@ -612,8 +649,11 @@
             <span class="mono">(${escHtml(r.generated_at)})</span>
           </div>
           <div class="panel-actions">
+            <button id="btn-toggle-favorite" class="btn-outline ${isFav ? "active-fav" : ""}" type="button" title="お気に入り（★）切替">
+              ${isFav ? "★ お気に入り済" : "☆ お気に入り"}
+            </button>
             <button id="btn-toggle-watchlist" class="btn-outline ${inWatchlist ? "active-toggle" : ""}" type="button">
-              ${inWatchlist ? "★ ウォッチリスト済" : "☆ ウォッチリスト追加"}
+              ${inWatchlist ? "✓ 管理リスト済" : "＋ リスト追加"}
             </button>
             <button id="btn-toggle-compare" class="btn-outline ${inCompare ? "active-toggle" : ""}" type="button">
               ${inCompare ? "✓ 比較に追加済" : "＋ 比較に追加"}
@@ -622,6 +662,30 @@
             <button id="btn-export-md" class="btn-outline" type="button">↓ MD保存</button>
             <button id="btn-print-report" class="btn-outline" type="button">⎙ 印刷/PDF</button>
           </div>
+        </div>
+
+        ${snapDiffHtml}
+
+        <!-- Sticky Note / Funnel Stage / Snapshot Save Bar -->
+        <div class="funnel-memo-bar">
+          <div class="fm-group">
+            <label for="report-stage-select">観察段階</label>
+            <select id="report-stage-select" class="select-compact">
+              <option value="candidate" ${curStage === "candidate" ? "selected" : ""}>① 候補（100枠）</option>
+              <option value="researching" ${curStage === "researching" ? "selected" : ""}>② 深掘り中</option>
+              <option value="shortlist" ${curStage === "shortlist" ? "selected" : ""}>③ 厳選（30枠）</option>
+              <option value="holding" ${curStage === "holding" ? "selected" : ""}>④ 監視・保有</option>
+            </select>
+          </div>
+          <div class="fm-group fm-grow">
+            <label for="report-memo-input">付箋メモ（気づき・次回決算ポイント）</label>
+            <input type="text" id="report-memo-input" class="input-compact" value="${escHtml(curMemo)}" placeholder="例: 事業売却で黒字転換、次回Q3決算を確認..." maxlength="240" />
+          </div>
+          <div class="fm-group">
+            <label for="report-tags-input">タグ（カンマ区切り）</label>
+            <input type="text" id="report-tags-input" class="input-compact" value="${escHtml(curTags)}" placeholder="例: 黒字転換, AI, 低位株" style="width:160px;" />
+          </div>
+          <button id="btn-save-memo-snap" class="btn-mini btn-save-snap" type="button">💾 メモ＆今回値を記録</button>
         </div>
 
         ${(() => {
@@ -698,6 +762,112 @@
           <div class="sr-box risk">
             <h3>▼ 注意点・リスクチェック</h3>
             <ul>${r.risks.map((x) => `<li>${escHtml(x)}</li>`).join("")}</ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- A2. Turnaround (変化点検知) & Shikiho Check-Order Quick Sheet -->
+      <section class="shikiho-turnaround-grid" aria-label="変化点検知・四季報チェック順クイックシート">
+        <!-- Proposal 1: Turnaround / Change-Point Analysis -->
+        <div class="panel-card turnaround-card ta-border-${escHtml(ta.level || "none")}">
+          <div class="panel-head-row" style="margin-bottom:10px;">
+            <div>
+              <span class="section-kicker">TURNAROUND &amp; CATALYST DETECTOR</span>
+              <h2 class="section-title" style="font-size:1.05rem;">変化点・ターンアラウンド判定</h2>
+            </div>
+            <div class="ta-score-box ta-${escHtml(ta.level || "none")}">
+              <span class="ta-score-num">${ta.score != null ? Number(ta.score).toFixed(0) : 0}</span>
+              <span class="ta-score-unit">/100</span>
+            </div>
+          </div>
+          <div class="ta-status-line ta-text-${escHtml(ta.level || "none")}">${escHtml(ta.label || "— 通常推移")}</div>
+          <p class="section-sub" style="margin-top:4px;">${escHtml(ta.headline || "")}</p>
+          ${
+            (ta.signals || []).length
+              ? `<div class="ta-signals-list">
+                  ${ta.signals
+                    .map(
+                      (sig) => `
+                    <div class="ta-sig-item impact-${escHtml(sig.impact || "low")}">
+                      <span class="ta-sig-tag">${escHtml(sig.tag)}</span>
+                      <div>
+                        <div class="ta-sig-title">${escHtml(sig.title)}</div>
+                        <div class="ta-sig-detail">${escHtml(sig.detail)}</div>
+                      </div>
+                    </div>
+                  `
+                    )
+                    .join("")}
+                </div>`
+              : `<p style="font-size:0.82rem;color:var(--ink-muted);margin-top:10px;">※黒字転換・赤字縮小・EPS急伸・構造改革ワードなどの顕著な変化点は現在検出されていません。</p>`
+          }
+          ${
+            (ta.matched_keywords || []).length
+              ? `<div class="kw-chip-row">
+                  <span class="kw-label">検知ワード:</span>
+                  ${ta.matched_keywords.map((k) => `<span class="kw-chip kw-${escHtml(k.category)}">#${escHtml(k.word)}</span>`).join("")}
+                </div>`
+              : ""
+          }
+        </div>
+
+        <!-- Proposal 2: Shikiho Check-Order Quick Sheet -->
+        <div class="panel-card shikiho-card">
+          <div class="panel-head-row" style="margin-bottom:10px;">
+            <div>
+              <span class="section-kicker">SHIKIHO PRO CHECK ORDER</span>
+              <h2 class="section-title" style="font-size:1.05rem;">四季報チェック順クイックシート</h2>
+            </div>
+            <span class="shikiho-pass-badge">${sh.passed_count ?? 0} / ${sh.total_checks ?? 5} クリア</span>
+          </div>
+
+          <div class="shikiho-steps-row">
+            <div class="sh-step">
+              <span class="sh-step-num">① 見出し・材料</span>
+              <div class="sh-step-val">${(sh.step1_keywords || []).length ? sh.step1_keywords.slice(0, 4).map((w) => `#${escHtml(w)}`).join(" ") : "特筆ワードなし"}</div>
+            </div>
+            <div class="sh-step">
+              <span class="sh-step-num">② 時価総額・自己資本</span>
+              <div class="sh-step-val">${escHtml(sh.step2_market_cap || "—")} <small>(${escHtml(sh.step2_size_label || "")})</small> / 自己資本 <strong>${sh.step2_equity_ratio_pct != null ? `${sh.step2_equity_ratio_pct}%` : "—"}</strong></div>
+            </div>
+            <div class="sh-step">
+              <span class="sh-step-num">③ ROE・営業CF</span>
+              <div class="sh-step-val">ROE <strong>${sh.step3_roe_pct != null ? `${sh.step3_roe_pct}%` : "—"}</strong> / 営業CF <strong class="${sh.step3_ocf_positive ? "up" : "down"}">${escHtml(sh.step3_ocf || "—")}</strong></div>
+            </div>
+          </div>
+
+          <div class="sh-step-num" style="margin:10px 0 4px;">④ 業績推移（売上高 → 営業利益 → 純利益 → EPS）</div>
+          <table class="data-table shikiho-table">
+            <thead>
+              <tr>
+                <th>項目</th>
+                <th class="num">前期 / 実績</th>
+                <th class="num">直近 / 予想</th>
+                <th class="num">変化・伸び</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(sh.step4_table || [])
+                .map(
+                  (row) => `
+                <tr>
+                  <td><strong>${escHtml(row.label)}</strong></td>
+                  <td class="num mono">${escHtml(row.prev)}</td>
+                  <td class="num mono">${escHtml(row.curr)}</td>
+                  <td class="num mono ${row.positive ? "up" : ""}" style="font-weight:700;">${escHtml(row.change)}</td>
+                </tr>
+              `
+                )
+                .join("")}
+            </tbody>
+          </table>
+
+          <div class="shikiho-checklist">
+            ${(sh.checks || [])
+              .map(
+                (c) => `<span class="sh-chk ${c.passed ? "ok" : "ng"}">${c.passed ? "✓" : "・"} ${escHtml(c.label)}</span>`
+              )
+              .join("")}
           </div>
         </div>
       </section>
@@ -1079,7 +1249,10 @@
     `;
 
     // Wire report action buttons
+    $("btn-toggle-favorite")?.addEventListener("click", () => toggleFavorite(r));
     $("btn-toggle-watchlist")?.addEventListener("click", () => toggleWatchlist(r));
+    $("btn-save-memo-snap")?.addEventListener("click", () => saveReportMemoAndSnapshot(r));
+    $("report-stage-select")?.addEventListener("change", () => saveReportMemoAndSnapshot(r, true));
     $("btn-toggle-compare")?.addEventListener("click", () => toggleCompare(r));
     $("btn-refresh-report")?.addEventListener("click", () => loadStockReport(r.symbol, true));
     $("btn-print-report")?.addEventListener("click", () => window.print());
@@ -1326,7 +1499,25 @@
     });
   }
 
-  /* ---------------- Watchlist & Batch Scanner ---------------- */
+  /* ---------------- Favorites, 100->30 Funnel & Batch Scanner ---------------- */
+
+  const STAGE_META = {
+    candidate: { label: "① 候補（100枠）", short: "①候補" },
+    researching: { label: "② 深掘り中", short: "②深掘り" },
+    shortlist: { label: "③ 厳選（30枠）", short: "③厳選30" },
+    holding: { label: "④ 監視・保有", short: "④監視/保有" },
+  };
+
+  function buildSnapshotFromReport(r) {
+    return {
+      checked_at: r.generated_at || new Date().toISOString().slice(0, 16).replace("T", " "),
+      price: r.current_price,
+      overall_score: r.overall_score,
+      overall_grade: r.overall_grade,
+      turnaround_score: (r.turnaround_analysis || {}).score ?? 0,
+      verdict_label: (r.valuation || {}).verdict_label || "",
+    };
+  }
 
   async function loadWatchlist() {
     try {
@@ -1336,18 +1527,98 @@
     } catch (_) {}
   }
 
+  async function toggleFavorite(report) {
+    const existing = state.watchlist.find((w) => w.symbol.toUpperCase() === report.symbol.toUpperCase());
+    const nextFav = !(existing && existing.favorite);
+    try {
+      state.watchlist = await apiJson(`/api/watchlist/${encodeURIComponent(report.symbol)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: report.name,
+          market: report.market,
+          favorite: nextFav,
+          sector: report.sector || null,
+          stock_type: report.stock_type || null,
+          price: report.current_price,
+          currency: report.currency,
+          currency_symbol: report.currency_symbol,
+          last_snapshot: existing?.last_snapshot || buildSnapshotFromReport(report),
+        }),
+      });
+      $("watchlist-count-badge").textContent = String(state.watchlist.length);
+      showStatus(nextFav ? `★ ${report.name} をお気に入りに登録しました。` : `${report.name} のお気に入りを解除しました。`);
+      renderReportCard(report);
+      renderWatchlistBar();
+    } catch (err) {
+      showStatus(err.message, "error");
+    }
+  }
+
+  async function saveReportMemoAndSnapshot(report, stageOnly = false) {
+    const stage = $("report-stage-select")?.value || "candidate";
+    const memo = ($("report-memo-input")?.value || "").trim();
+    const rawTags = ($("report-tags-input")?.value || "").trim();
+    const tags = rawTags
+      ? rawTags.split(/[,、\s]+/).map((t) => t.trim()).filter(Boolean).slice(0, 10)
+      : [];
+    const existing = state.watchlist.find((w) => w.symbol.toUpperCase() === report.symbol.toUpperCase());
+    try {
+      const patchBody = {
+        name: report.name,
+        market: report.market,
+        stage,
+        memo,
+        tags,
+        sector: report.sector || null,
+        stock_type: report.stock_type || null,
+        price: report.current_price,
+        currency: report.currency,
+        currency_symbol: report.currency_symbol,
+      };
+      if (!stageOnly || !existing?.last_snapshot) {
+        patchBody.last_snapshot = buildSnapshotFromReport(report);
+      }
+      state.watchlist = await apiJson(`/api/watchlist/${encodeURIComponent(report.symbol)}`, {
+        method: "PATCH",
+        body: JSON.stringify(patchBody),
+      });
+      $("watchlist-count-badge").textContent = String(state.watchlist.length);
+      showStatus(
+        stageOnly
+          ? `${report.name} の観察段階を「${STAGE_META[stage]?.label || stage}」に更新しました。`
+          : `💾 ${report.name} の付箋メモ・今回スナップショットを保存しました（次回比較に使われます）。`
+      );
+      renderReportCard(report);
+      renderWatchlistBar();
+    } catch (err) {
+      showStatus(err.message, "error");
+    }
+  }
+
   async function toggleWatchlist(report) {
     const exists = state.watchlist.some((w) => w.symbol.toUpperCase() === report.symbol.toUpperCase());
     try {
       if (exists) {
         state.watchlist = await apiJson(`/api/watchlist/${encodeURIComponent(report.symbol)}`, { method: "DELETE" });
-        showStatus(`${report.name} をウォッチリストから解除しました。`);
+        showStatus(`${report.name} を管理リストから解除しました。`);
       } else {
         state.watchlist = await apiJson("/api/watchlist", {
           method: "POST",
-          body: JSON.stringify({ symbol: report.symbol, name: report.name, market: report.market }),
+          body: JSON.stringify({
+            symbol: report.symbol,
+            name: report.name,
+            market: report.market,
+            favorite: false,
+            stage: "candidate",
+            sector: report.sector || null,
+            stock_type: report.stock_type || null,
+            price: report.current_price,
+            currency: report.currency,
+            currency_symbol: report.currency_symbol,
+            last_snapshot: buildSnapshotFromReport(report),
+          }),
         });
-        showStatus(`${report.name} をウォッチリストに追加しました。`);
+        showStatus(`${report.name} を管理リスト（①候補）に追加しました。`);
       }
       $("watchlist-count-badge").textContent = String(state.watchlist.length);
       renderReportCard(report);
@@ -1357,25 +1628,157 @@
     }
   }
 
+  function matchesPriceBand(item, band) {
+    if (!band || band === "ALL") return true;
+    const p = item.price != null ? Number(item.price) : (item.last_snapshot?.price != null ? Number(item.last_snapshot.price) : null);
+    if (p == null || Number.isNaN(p)) return false;
+    const isJpy = (item.currency || (item.market === "JP" ? "JPY" : "USD")) === "JPY";
+    if (band === "under500") return isJpy && p < 500;
+    if (band === "500_1500") return isJpy && p >= 500 && p < 1500;
+    if (band === "1500_3000") return isJpy && p >= 1500 && p < 3000;
+    if (band === "3000_5000") return isJpy && p >= 3000 && p < 5000;
+    if (band === "over5000") return isJpy && p >= 5000;
+    if (band === "usd_under50") return !isJpy && p < 50;
+    if (band === "usd_50_200") return !isJpy && p >= 50 && p < 200;
+    if (band === "usd_over200") return !isJpy && p >= 200;
+    return true;
+  }
+
+  function getFilteredWatchlist() {
+    const f = state.favFilters;
+    const kw = (f.keyword || "").trim().toLowerCase();
+    return state.watchlist.filter((w) => {
+      if (f.stage === "FAV" && !w.favorite) return false;
+      if (f.stage !== "ALL" && f.stage !== "FAV" && (w.stage || "candidate") !== f.stage) return false;
+      if (f.stockType !== "ALL" && (w.stock_type || "") !== f.stockType) return false;
+      if (f.sector !== "ALL" && (w.sector || "未分類") !== f.sector) return false;
+      if (!matchesPriceBand(w, f.priceBand)) return false;
+      if (kw) {
+        const hay = `${w.symbol} ${w.name} ${w.sector || ""} ${w.stock_type || ""} ${w.memo || ""} ${(w.tags || []).join(" ")}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+  }
+
   function renderWatchlistBar() {
     const bar = $("watchlist-chips-bar");
     if (!bar) return;
+
+    // Update funnel counts
+    const setCnt = (id, n) => { const el = $(id); if (el) el.textContent = String(n); };
+    setCnt("fcnt-ALL", state.watchlist.length);
+    setCnt("fcnt-FAV", state.watchlist.filter((w) => w.favorite).length);
+    setCnt("fcnt-candidate", state.watchlist.filter((w) => (w.stage || "candidate") === "candidate").length);
+    setCnt("fcnt-researching", state.watchlist.filter((w) => w.stage === "researching").length);
+    setCnt("fcnt-shortlist", state.watchlist.filter((w) => w.stage === "shortlist").length);
+    setCnt("fcnt-holding", state.watchlist.filter((w) => w.stage === "holding").length);
+
+    // Dynamically populate sector dropdown
+    const secSel = $("filter-sector");
+    if (secSel) {
+      const curSec = state.favFilters.sector || "ALL";
+      const sectors = Array.from(new Set(state.watchlist.map((w) => w.sector || "未分類"))).sort();
+      secSel.innerHTML = `<option value="ALL">すべての業種 (${sectors.length})</option>` +
+        sectors.map((sec) => `<option value="${escHtml(sec)}" ${sec === curSec ? "selected" : ""}>${escHtml(sec)}</option>`).join("");
+    }
+
+    const filtered = getFilteredWatchlist();
     if (!state.watchlist.length) {
-      bar.innerHTML = `<span style="color:var(--ink-muted);font-size:0.85rem;">ウォッチリストが空です。個別銘柄の通信簿から「☆ ウォッチリスト追加」を押して登録してください。</span>`;
+      bar.innerHTML = `<p style="color:var(--ink-muted);font-size:0.85rem;margin:8px 0;">登録銘柄がありません。個別銘柄の通信簿から「☆ お気に入り」または「＋ リスト追加」を押して登録してください。</p>`;
       return;
     }
-    bar.innerHTML = state.watchlist
-      .map(
-        (w) => `
-        <span class="wl-chip">
-          <button class="wl-chip-open" data-open-sym="${escHtml(w.symbol)}" type="button">${escHtml(w.symbol)} ${escHtml(w.name)}</button>
-          <button class="wl-chip-del" data-del-sym="${escHtml(w.symbol)}" type="button" title="削除">✕</button>
-        </span>
-      `
-      )
-      .join("");
+    if (!filtered.length) {
+      bar.innerHTML = `<p style="color:var(--ink-muted);font-size:0.85rem;margin:8px 0;">現在の絞り込み条件に一致する銘柄はありません（「絞り込み解除」で全件表示）。</p>`;
+      return;
+    }
+
+    bar.innerHTML = `
+      <div class="fav-list-meta">表示中: <strong>${filtered.length}</strong> / ${state.watchlist.length} 銘柄</div>
+      <div class="fav-table-wrap">
+        <table class="data-table fav-manage-table">
+          <thead>
+            <tr>
+              <th style="width:42px;text-align:center;">★</th>
+              <th>銘柄</th>
+              <th>市場区分・業種</th>
+              <th class="num">確認株価</th>
+              <th>観察段階</th>
+              <th>前回スコア・付箋メモ</th>
+              <th style="width:52px;"></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered
+              .map((w) => {
+                const pVal = w.price != null ? w.price : w.last_snapshot?.price;
+                const csym = w.currency_symbol || (w.market === "JP" ? "¥" : "$");
+                const cur = w.currency || (w.market === "JP" ? "JPY" : "USD");
+                const snap = w.last_snapshot;
+                return `
+                  <tr>
+                    <td style="text-align:center;">
+                      <button class="fav-star-btn ${w.favorite ? "is-fav" : ""}" data-toggle-fav="${escHtml(w.symbol)}" type="button" title="お気に入り切替">${w.favorite ? "★" : "☆"}</button>
+                    </td>
+                    <td>
+                      <button class="wl-chip-open fav-name-link" data-open-sym="${escHtml(w.symbol)}" type="button">
+                        <strong>${escHtml(w.name)}</strong>
+                        <span class="mono" style="font-size:0.76rem;color:var(--ink-muted);margin-left:4px;">${escHtml(w.symbol)}</span>
+                      </button>
+                      ${(w.tags || []).length ? `<div class="fav-tags-inline">${w.tags.map((t) => `<span class="fav-tag-pill">#${escHtml(t)}</span>`).join("")}</div>` : ""}
+                    </td>
+                    <td>
+                      <span class="type-pill type-${escHtml(w.stock_type === "東証グロース" ? "growth" : w.stock_type === "東証プライム" ? "prime" : w.stock_type === "東証スタンダード" ? "std" : "other")}">${escHtml(w.stock_type || w.market)}</span>
+                      ${w.sector ? `<span class="sector-pill-mini">${escHtml(w.sector)}</span>` : ""}
+                    </td>
+                    <td class="num mono">${pVal != null ? fmtPrice(pVal, csym, cur) : "<span style='color:var(--ink-muted);'>未取得</span>"}</td>
+                    <td>
+                      <select class="select-compact stage-inline-sel" data-stage-sym="${escHtml(w.symbol)}">
+                        ${Object.entries(STAGE_META)
+                          .map(([k, m]) => `<option value="${k}" ${(w.stage || "candidate") === k ? "selected" : ""}>${escHtml(m.short)}</option>`)
+                          .join("")}
+                      </select>
+                    </td>
+                    <td>
+                      ${snap ? `<span class="snap-mini-pill">${escHtml(snap.overall_grade || "")} ${snap.overall_score ?? "—"}点${snap.turnaround_score >= 32 ? ` · 🔥${snap.turnaround_score}` : ""}</span>` : ""}
+                      ${w.memo ? `<span class="memo-preview" title="${escHtml(w.memo)}">${escHtml(w.memo)}</span>` : `<span style="color:var(--ink-muted);font-size:0.78rem;">—</span>`}
+                    </td>
+                    <td style="text-align:right;">
+                      <button class="wl-chip-del" data-del-sym="${escHtml(w.symbol)}" type="button" title="リストから削除">✕</button>
+                    </td>
+                  </tr>
+                `;
+              })
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+
     bar.querySelectorAll("[data-open-sym]").forEach((btn) => {
       btn.addEventListener("click", () => loadStockReport(btn.dataset.openSym));
+    });
+    bar.querySelectorAll("[data-toggle-fav]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const sym = btn.dataset.toggleFav;
+        const curItem = state.watchlist.find((x) => x.symbol.toUpperCase() === sym.toUpperCase());
+        if (!curItem) return;
+        state.watchlist = await apiJson(`/api/watchlist/${encodeURIComponent(sym)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ favorite: !curItem.favorite }),
+        });
+        renderWatchlistBar();
+      });
+    });
+    bar.querySelectorAll("[data-stage-sym]").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        const sym = sel.dataset.stageSym;
+        state.watchlist = await apiJson(`/api/watchlist/${encodeURIComponent(sym)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ stage: sel.value }),
+        });
+        renderWatchlistBar();
+      });
     });
     bar.querySelectorAll("[data-del-sym]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -1387,9 +1790,10 @@
   }
 
   async function runBatchScan() {
-    const symbols = state.watchlist.map((w) => w.symbol);
+    const filtered = getFilteredWatchlist();
+    const symbols = (filtered.length ? filtered : state.watchlist).map((w) => w.symbol).slice(0, 15);
     if (!symbols.length) {
-      showStatus("スキャンする銘柄をウォッチリストに追加してください。", "error");
+      showStatus("スキャンする銘柄を登録してください。", "error");
       return;
     }
     $("scanner-loading").classList.remove("hidden");
@@ -1620,6 +2024,9 @@
     $("set-edinet-key").value = ds.edinet_api_key || "";
     $("set-finnhub-key").value = ds.finnhub_api_key || "";
     $("set-av-key").value = ds.alpha_vantage_api_key || "";
+    if ($("set-gemini-key")) {
+      $("set-gemini-key").value = ds.gemini_api_key || "";
+    }
 
     const setBadge = (id, isSet) => {
       const el = $(id);
@@ -1631,6 +2038,7 @@
     setBadge("badge-edinet", flags.edinet_api_key_set);
     setBadge("badge-finnhub", flags.finnhub_api_key_set);
     setBadge("badge-alpha", flags.alpha_vantage_api_key_set);
+    setBadge("badge-gemini", flags.gemini_api_key_set);
   }
 
   function updateWeightLabels() {
@@ -1693,6 +2101,7 @@
         edinet_api_key: $("set-edinet-key").value.trim(),
         finnhub_api_key: $("set-finnhub-key").value.trim(),
         alpha_vantage_api_key: $("set-av-key").value.trim(),
+        gemini_api_key: $("set-gemini-key") ? $("set-gemini-key").value.trim() : "",
       },
     };
     try {
@@ -1797,12 +2206,45 @@
       });
     });
 
-    // Scanner & Compare buttons
+    // Scanner, Favorites Funnel & Compare buttons
     $("run-batch-scan-btn").addEventListener("click", runBatchScan);
     $("clear-compare-btn").addEventListener("click", () => {
       state.compareList = [];
       $("compare-count-badge").textContent = "0";
       renderCompareView();
+    });
+
+    document.querySelectorAll("#funnel-stage-tabs .funnel-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        state.favFilters.stage = tab.dataset.stage;
+        document.querySelectorAll("#funnel-stage-tabs .funnel-tab").forEach((t) => t.classList.toggle("active", t === tab));
+        renderWatchlistBar();
+      });
+    });
+    $("filter-stock-type")?.addEventListener("change", (e) => {
+      state.favFilters.stockType = e.target.value;
+      renderWatchlistBar();
+    });
+    $("filter-sector")?.addEventListener("change", (e) => {
+      state.favFilters.sector = e.target.value;
+      renderWatchlistBar();
+    });
+    $("filter-price-band")?.addEventListener("change", (e) => {
+      state.favFilters.priceBand = e.target.value;
+      renderWatchlistBar();
+    });
+    $("filter-keyword")?.addEventListener("input", (e) => {
+      state.favFilters.keyword = e.target.value;
+      renderWatchlistBar();
+    });
+    $("reset-fav-filters-btn")?.addEventListener("click", () => {
+      state.favFilters = { stage: "ALL", stockType: "ALL", sector: "ALL", priceBand: "ALL", keyword: "" };
+      document.querySelectorAll("#funnel-stage-tabs .funnel-tab").forEach((t) => t.classList.toggle("active", t.dataset.stage === "ALL"));
+      if ($("filter-stock-type")) $("filter-stock-type").value = "ALL";
+      if ($("filter-sector")) $("filter-sector").value = "ALL";
+      if ($("filter-price-band")) $("filter-price-band").value = "ALL";
+      if ($("filter-keyword")) $("filter-keyword").value = "";
+      renderWatchlistBar();
     });
 
     // Settings Modal
@@ -1864,6 +2306,7 @@
               edinet_api_key: $("set-edinet-key").value.trim(),
               finnhub_api_key: $("set-finnhub-key").value.trim(),
               alpha_vantage_api_key: $("set-av-key").value.trim(),
+              gemini_api_key: $("set-gemini-key") ? $("set-gemini-key").value.trim() : "",
             },
           }),
         });

@@ -335,6 +335,21 @@ STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
         "dcf_discount_rate": 8.0,
         "dcf_terminal_growth": 1.5,
     },
+    "turnaround": {
+        "id": "turnaround",
+        "name": "変化点・ターンアラウンド（四季報プロ流）",
+        "description": "黒字転換・業績急回復・前向きカタリストなど『悪いものが良くなる変化』を重視",
+        "weights": {"earnings": 35, "financial": 10, "valuation": 20, "disclosure": 35},
+        "target_per_jp": 18.0,
+        "target_per_us": 24.0,
+        "target_per_asia": 18.0,
+        "target_pbr": 1.8,
+        "target_roe": 12.0,
+        "target_dividend_yield": 2.0,
+        "margin_of_safety_pct": 15.0,
+        "dcf_discount_rate": 9.0,
+        "dcf_terminal_growth": 2.5,
+    },
 }
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
@@ -378,6 +393,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "edinet_api_key": "",
         "finnhub_api_key": "",
         "alpha_vantage_api_key": "",
+        "gemini_api_key": "",
     },
     "ui": {
         "theme": "editorial",  # editorial | night
@@ -488,6 +504,7 @@ def get_public_settings() -> Dict[str, Any]:
         "edinet_api_key",
         "finnhub_api_key",
         "alpha_vantage_api_key",
+        "gemini_api_key",
     ]
     configured_flags = {}
     for f in secret_fields:

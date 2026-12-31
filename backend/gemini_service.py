@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -226,10 +227,22 @@ async def _call_gemini_json(
         if text_out.lower().startswith("json"):
             text_out = text_out[4:].strip()
 
-    try:
-        parsed = json.loads(text_out)
-    except Exception:
-        parsed = {"raw_text": text_out}
+    def _safe_parse_json(raw_txt: str) -> Dict[str, Any]:
+        try:
+            obj = json.loads(raw_txt)
+            return obj if isinstance(obj, dict) else {"raw_text": raw_txt}
+        except Exception:
+            pass
+        # Fix common LLM JSON quirks: leading '+' on numbers (e.g. "score_delta": +0.7) and trailing commas
+        cleaned = re.sub(r'(:\s*)\+(\d)', r'\1\2', raw_txt)
+        cleaned = re.sub(r',\s*([}\]])', r'\1', cleaned)
+        try:
+            obj = json.loads(cleaned)
+            return obj if isinstance(obj, dict) else {"raw_text": raw_txt}
+        except Exception:
+            return {"raw_text": raw_txt}
+
+    parsed = _safe_parse_json(text_out)
 
     um = data.get("usageMetadata") or {}
     in_tok = int(um.get("promptTokenCount") or 0)
@@ -463,7 +476,7 @@ async def generate_ai_holistic_reeval(
         '出力JSONスキーマ: {'
         '"ai_score": 0から100の数値(小数1桁まで), '
         '"ai_grade": "S|A|B|C|D", '
-        '"score_delta": 定量スコアからの増減数値(例: +7.5 または -5.0), '
+        '"score_delta": 定量スコアからの増減数値(例: 7.5 または -5.0。JSON数値のため先頭に+記号は付けないこと), '
         '"reeval_verdict_label": "短い再評価スタンス(例: AI再評価: 追い風強く押し目買い優位 / 材料出尽くし警戒・様子見)", '
         '"reeval_bias": "bullish|bearish|neutral", '
         '"headline": "定量評価から何がどう変わったかを端的に示す結論（2文）", '

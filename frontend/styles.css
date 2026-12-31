@@ -31,16 +31,16 @@
   --grade-c: #b4690e;
   --grade-d: #64748b;
 
-  --font-sans: "Noto Sans JP", -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
-  --font-serif: "Noto Serif JP", "Hiragino Mincho ProN", Georgia, serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Meiryo UI", "Meiryo", "Yu Gothic UI", "Hiragino Kaku Gothic ProN", sans-serif;
+  --font-serif: "Meiryo UI", "Meiryo", "Yu Gothic UI", "Hiragino Kaku Gothic ProN", sans-serif;
+  --font-mono: "Meiryo UI", "Meiryo", "Yu Gothic UI", "Hiragino Kaku Gothic ProN", sans-serif;
 
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
-  --shadow-sm: 0 1px 2px rgba(23, 26, 33, 0.05);
-  --shadow-md: 0 4px 14px rgba(23, 26, 33, 0.07);
-  --shadow-lg: 0 14px 36px rgba(23, 26, 33, 0.14);
+  --shadow-sm: 0 1px 2px rgba(23, 26, 33, 0.04);
+  --shadow-md: 0 4px 16px rgba(23, 26, 33, 0.06);
+  --shadow-lg: 0 14px 36px rgba(23, 26, 33, 0.13);
 }
 
 [data-theme="night"] {
@@ -80,7 +80,7 @@
 }
 
 html {
-  font-size: 15px;
+  font-size: 14.5px;
   scroll-behavior: smooth;
 }
 
@@ -89,8 +89,12 @@ body {
   font-family: var(--font-sans);
   background: var(--bg-page);
   color: var(--ink);
-  line-height: 1.6;
+  line-height: 1.58;
   -webkit-font-smoothing: antialiased;
+}
+
+button, input, select, textarea {
+  font-family: var(--font-sans);
 }
 
 .mono {
@@ -3109,4 +3113,61 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+/* Sub-indicator dropdown & sleek 11-period bar */
+.tc-sub-select {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tc-sub-select:focus {
+  outline: none;
+  border-color: var(--accent-indigo);
+}
+.tc-tf-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.tc-tf-tabs .tc-btn {
+  padding: 4px 8px;
+  font-size: 0.76rem;
+}
+
+/* Sleek Report Quick-Jump Bar */
+.report-quick-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+  margin-bottom: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  position: sticky;
+  top: 6px;
+  z-index: 20;
+}
+.report-quick-nav a {
+  text-decoration: none;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  border: 1px solid transparent;
+  transition: all 0.15s ease;
+}
+.report-quick-nav a:hover {
+  color: var(--accent-indigo);
+  background: var(--accent-indigo-soft);
+  border-color: rgba(29, 78, 137, 0.25);
 }

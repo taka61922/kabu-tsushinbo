@@ -22,6 +22,7 @@ import numpy as np
 from .config import CURRENCY_SYMBOLS, RAKUTEN_MARKETS, detect_market_from_symbol, load_settings
 from .market_catalog import get_catalog_entry
 from .models import AnnualTrendPoint, NewsDisclosureItem
+from .translator import translate_titles_to_ja
 
 logger = logging.getLogger("kabu-tsushinbo.fetcher")
 
@@ -922,6 +923,16 @@ async def fetch_stock_bundle(
         seen_titles.add(key)
         dedup_news.append(item)
 
+    top_news = dedup_news[:18]
+    if top_news:
+        try:
+            ja_titles = await translate_titles_to_ja([n.title for n in top_news])
+            for n, ja_t in zip(top_news, ja_titles):
+                if ja_t:
+                    n.title = ja_t
+        except Exception:
+            pass
+
     bundle = {
         "symbol": sym,
         "name": name_ja,
@@ -943,7 +954,7 @@ async def fetch_stock_bundle(
         "technical": core["technical"],
         "annual_trends": core["annual_trends"],
         "monthly_series": core["monthly_series"],
-        "news_disclosures": [n.model_dump() for n in dedup_news[:18]],
+        "news_disclosures": [n.model_dump() for n in top_news],
         "data_sources_used": data_sources_used,
         "extra_meta": extra_meta,
     }

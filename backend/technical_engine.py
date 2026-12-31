@@ -3,6 +3,7 @@ candlestick & chart pattern recognition, support/resistance/neckline detection, 
 """
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 from datetime import datetime, timezone
@@ -52,6 +53,7 @@ async def _fetch_yf_ohlcv(symbol: str, range_str: str, interval: str) -> List[Di
     closes = q.get("close") or []
     vols = q.get("volume") or []
 
+    is_intraday = interval.endswith("m") or interval.endswith("h")
     candles: List[Dict[str, Any]] = []
     for i, ts in enumerate(ts_list):
         if i >= len(closes) or closes[i] is None:
@@ -63,7 +65,8 @@ async def _fetch_yf_ohlcv(symbol: str, range_str: str, interval: str) -> List[Di
         v = vols[i] if i < len(vols) and vols[i] is not None else 0
         if any(x is None or math.isnan(float(x)) for x in (o, h, l, c)):
             continue
-        dt_str = datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%d")
+        dt_obj = datetime.fromtimestamp(int(ts), tz=timezone.utc)
+        dt_str = dt_obj.strftime("%m/%d %H:%M") if is_intraday else dt_obj.strftime("%Y-%m-%d")
         candles.append({
             "date": dt_str,
             "open": round(float(o), 4),
@@ -205,6 +208,169 @@ def _ichimoku(candles: List[Dict[str, Any]]) -> Dict[str, List[Optional[float]]]
             w = candles[i - 51 : i + 1]
             span_b[i] = round((max(x["high"] for x in w) + min(x["low"] for x in w)) / 2.0, 4)
     return {"tenkan": tenkan, "kijun": kijun, "span_a": span_a, "span_b": span_b}
+
+
+def _wma(values: List[float], period: int) -> List[Optional[float]]:
+    out: List[Optional[float]] = []
+    denom = period * (period + 1) / 2.0
+    for i in range(len(values)):
+        if i < period - 1:
+            out.append(None)
+        else:
+            w = values[i - period + 1 : i + 1]
+            acc = sum(val * (idx + 1) for idx, val in enumerate(w))
+            out.append(round(acc / denom, 4))
+    return out
+
+
+def _obv(candles: List[Dict[str, Any]]) -> List[float]:
+    out: List[float] = []
+    acc = 0.0
+    for i, c in enumerate(candles):
+        v = float(c.get("volume") or 0)
+        if i > 0:
+            if c["close"] > candles[i - 1]["close"]:
+                acc += v
+            elif c["close"] < candles[i - 1]["close"]:
+                acc -= v
+        out.append(round(acc, 1))
+    return out
+
+
+def _stochastic(candles: List[Dict[str, Any]], k_period: int = 14, smooth_k: int = 3, d_period: int = 3) -> Dict[str, List[Optional[float]]]:
+    n = len(candles)
+    raw_k: List[Optional[float]] = [None] * n
+    for i in range(k_period - 1, n):
+        w = candles[i - k_period + 1 : i + 1]
+        hh = max(x["high"] for x in w)
+        ll = min(x["low"] for x in w)
+        if hh > ll:
+            raw_k[i] = round(((candles[i]["close"] - ll) / (hh - ll)) * 100.0, 1)
+        else:
+            raw_k[i] = 50.0
+    # Smooth %K (Slow %K)
+    slow_k: List[Optional[float]] = [None] * n
+    for i in range(n):
+        vals = [raw_k[j] for j in range(max(0, i - smooth_k + 1), i + 1) if raw_k[j] is not None]
+        if len(vals) == smooth_k:
+            slow_k[i] = round(sum(vals) / smooth_k, 1)
+    # Slow %D
+    slow_d: List[Optional[float]] = [None] * n
+    for i in range(n):
+        vals = [slow_k[j] for j in range(max(0, i - d_period + 1), i + 1) if slow_k[j] is not None]
+        if len(vals) == d_period:
+            slow_d[i] = round(sum(vals) / d_period, 1)
+    return {"k": slow_k, "d": slow_d}
+
+
+def _momentum(values: List[float], period: int = 10) -> List[Optional[float]]:
+    out: List[Optional[float]] = [None] * len(values)
+    for i in range(period, len(values)):
+        out[i] = round(values[i] - values[i - period], 4)
+    return out
+
+
+def _cci(candles: List[Dict[str, Any]], period: int = 20) -> List[Optional[float]]:
+    n = len(candles)
+    tp = [(c["high"] + c["low"] + c["close"]) / 3.0 for c in candles]
+    out: List[Optional[float]] = [None] * n
+    for i in range(period - 1, n):
+        w = tp[i - period + 1 : i + 1]
+        ma = sum(w) / period
+        md = sum(abs(x - ma) for x in w) / period
+        out[i] = round((tp[i] - ma) / (0.015 * md), 1) if md > 1e-9 else 0.0
+    return out
+
+
+def _dmi(candles: List[Dict[str, Any]], period: int = 14) -> Dict[str, List[Optional[float]]]:
+    n = len(candles)
+    plus_di: List[Optional[float]] = [None] * n
+    minus_di: List[Optional[float]] = [None] * n
+    adx: List[Optional[float]] = [None] * n
+    if n <= period + 1:
+        return {"adx": adx, "plus_di": plus_di, "minus_di": minus_di}
+
+    trs: List[float] = [0.0] * n
+    pdm: List[float] = [0.0] * n
+    mdm: List[float] = [0.0] * n
+    for i in range(1, n):
+        h, l, pc = candles[i]["high"], candles[i]["low"], candles[i - 1]["close"]
+        trs[i] = max(h - l, abs(h - pc), abs(l - pc))
+        up = h - candles[i - 1]["high"]
+        dn = candles[i - 1]["low"] - l
+        pdm[i] = up if (up > dn and up > 0) else 0.0
+        mdm[i] = dn if (dn > up and dn > 0) else 0.0
+
+    tr_s = sum(trs[1 : period + 1])
+    p_s = sum(pdm[1 : period + 1])
+    m_s = sum(mdm[1 : period + 1])
+    dx_list: List[Optional[float]] = [None] * n
+
+    for i in range(period, n):
+        if i > period:
+            tr_s = tr_s - (tr_s / period) + trs[i]
+            p_s = p_s - (p_s / period) + pdm[i]
+            m_s = m_s - (m_s / period) + mdm[i]
+        pdi = (p_s / tr_s) * 100.0 if tr_s > 1e-9 else 0.0
+        mdi = (m_s / tr_s) * 100.0 if tr_s > 1e-9 else 0.0
+        plus_di[i] = round(pdi, 1)
+        minus_di[i] = round(mdi, 1)
+        denom = pdi + mdi
+        dx_list[i] = (abs(pdi - mdi) / denom) * 100.0 if denom > 1e-9 else 0.0
+
+    first_adx_idx = period * 2 - 1
+    if first_adx_idx < n:
+        valid_dx = [dx_list[j] for j in range(period, first_adx_idx + 1) if dx_list[j] is not None]
+        if valid_dx:
+            adx_val = sum(valid_dx) / len(valid_dx)
+            adx[first_adx_idx] = round(adx_val, 1)
+            for i in range(first_adx_idx + 1, n):
+                if dx_list[i] is not None:
+                    adx_val = (adx_val * (period - 1) + dx_list[i]) / period
+                    adx[i] = round(adx_val, 1)
+    return {"adx": adx, "plus_di": plus_di, "minus_di": minus_di}
+
+
+def _williams_r(candles: List[Dict[str, Any]], period: int = 14) -> List[Optional[float]]:
+    n = len(candles)
+    out: List[Optional[float]] = [None] * n
+    for i in range(period - 1, n):
+        w = candles[i - period + 1 : i + 1]
+        hh = max(x["high"] for x in w)
+        ll = min(x["low"] for x in w)
+        out[i] = round(((hh - candles[i]["close"]) / (hh - ll)) * -100.0, 1) if hh > ll else -50.0
+    return out
+
+
+def _volume_profile(candles: List[Dict[str, Any]], bins: int = 16) -> Dict[str, Any]:
+    """Compute price-by-volume histogram and Point of Control (POC) for visible candles."""
+    if not candles:
+        return {"bins": [], "poc_price": None}
+    lo = min(c["low"] for c in candles)
+    hi = max(c["high"] for c in candles)
+    if hi <= lo:
+        return {"bins": [], "poc_price": round(lo, 2)}
+    step = (hi - lo) / bins
+    vols = [0.0] * bins
+    for c in candles:
+        tp = (c["high"] + c["low"] + c["close"]) / 3.0
+        idx = min(bins - 1, max(0, int((tp - lo) / step)))
+        vols[idx] += float(c.get("volume") or 0)
+    max_v = max(vols) if vols else 0.0
+    poc_idx = max(range(bins), key=lambda i: vols[i]) if max_v > 0 else bins // 2
+    out_bins = []
+    for i in range(bins):
+        b_lo = lo + i * step
+        b_hi = b_lo + step
+        out_bins.append({
+            "low": round(b_lo, 4),
+            "high": round(b_hi, 4),
+            "mid": round((b_lo + b_hi) / 2.0, 4),
+            "volume": int(vols[i]),
+            "pct": round((vols[i] / max_v) * 100.0, 1) if max_v > 0 else 0.0,
+        })
+    poc_price = round(lo + (poc_idx + 0.5) * step, 2)
+    return {"bins": out_bins, "poc_price": poc_price}
 
 
 def _detect_candlestick_patterns(candles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -406,12 +572,15 @@ def _detect_pivots_and_patterns(candles: List[Dict[str, Any]]) -> Dict[str, Any]
 
 def _analyze_slice(candles: List[Dict[str, Any]], label: str) -> Dict[str, Any]:
     if not candles:
-        return {"label": label, "candles": [], "summary": {}}
+        return {"label": label, "candles": [], "indicators": {}, "summary": {}}
     closes = [c["close"] for c in candles]
     sma5 = _sma(closes, 5)
     sma25 = _sma(closes, 25)
     sma75 = _sma(closes, 75)
     sma200 = _sma(closes, 200)
+    wma5 = _wma(closes, 5)
+    wma25 = _wma(closes, 25)
+    wma75 = _wma(closes, 75)
     ema12 = _ema(closes, 12)
     ema26 = _ema(closes, 26)
     bb = _bollinger(closes, 20)
@@ -419,6 +588,12 @@ def _analyze_slice(candles: List[Dict[str, Any]], label: str) -> Dict[str, Any]:
     rsi14 = _rsi(closes, 14)
     macd = _macd(closes)
     ichi = _ichimoku(candles)
+    obv = _obv(candles)
+    stoch = _stochastic(candles, 14, 3, 3)
+    mom10 = _momentum(closes, 10)
+    cci20 = _cci(candles, 20)
+    dmi14 = _dmi(candles, 14)
+    willr14 = _williams_r(candles, 14)
 
     # Trend & Cross detection
     last_c = closes[-1]
@@ -480,6 +655,9 @@ def _analyze_slice(candles: List[Dict[str, Any]], label: str) -> Dict[str, Any]:
             "sma25": sma25,
             "sma75": sma75,
             "sma200": sma200,
+            "wma5": wma5,
+            "wma25": wma25,
+            "wma75": wma75,
             "ema12": ema12,
             "ema26": ema26,
             "bb": bb,
@@ -487,6 +665,12 @@ def _analyze_slice(candles: List[Dict[str, Any]], label: str) -> Dict[str, Any]:
             "rsi14": rsi14,
             "macd": macd,
             "ichimoku": ichi,
+            "obv": obv,
+            "stoch": stoch,
+            "mom10": mom10,
+            "cci20": cci20,
+            "dmi14": dmi14,
+            "willr14": willr14,
         },
         "summary": {
             "last_close": last_c,
@@ -510,7 +694,7 @@ def _analyze_slice(candles: List[Dict[str, Any]], label: str) -> Dict[str, Any]:
 
 
 async def get_technical_chart_data(symbol: str, force_refresh: bool = False) -> Dict[str, Any]:
-    """Fetch & compute full multi-timeframe technical chart data for 2w, 1m, 3m, 6m, 1d(1y), 1w(3y)."""
+    """Fetch & compute full multi-timeframe technical chart data across 11 periods (5d..10y)."""
     sym = symbol.upper().strip()
     now = time.time()
     if not force_refresh and sym in _TECH_CACHE:
@@ -518,10 +702,18 @@ async def get_technical_chart_data(symbol: str, force_refresh: bool = False) -> 
         if now - ts < _TECH_CACHE_TTL_SEC:
             return cached
 
-    daily_3y = await _fetch_yf_ohlcv(sym, "3y", "1d")
-    weekly_5y = await _fetch_yf_ohlcv(sym, "5y", "1wk")
-    if not daily_3y:
+    hourly_5d, daily_5y, weekly_10y = await asyncio.gather(
+        _fetch_yf_ohlcv(sym, "5d", "1h"),
+        _fetch_yf_ohlcv(sym, "5y", "1d"),
+        _fetch_yf_ohlcv(sym, "10y", "1wk"),
+    )
+    if not daily_5y:
         raise ValueError(f"銘柄「{sym}」の詳細OHLCVデータを取得できませんでした。")
+
+    # Pre-compute indicators once per base series for speed
+    pre_hourly = _analyze_slice(hourly_5d, "5日") if len(hourly_5d) >= 5 else None
+    pre_daily = _analyze_slice(daily_5y, "日足")
+    pre_weekly = _analyze_slice(weekly_10y, "週足") if len(weekly_10y) >= 20 else pre_daily
 
     def _extract_cross_markers_and_gaps(
         candles: List[Dict[str, Any]],
@@ -566,21 +758,23 @@ async def get_technical_chart_data(symbol: str, force_refresh: bool = False) -> 
                 gaps.append({"idx": k, "date": candles[k]["date"], "type": "gap_down", "label": "下窓（ギャップダウン）", "low": cur_h, "high": prev_l})
         return markers[-8:], gaps[-4:]
 
-    # Build requested 6 timeframes (compute indicators on full history then slice cleanly for accurate MAs!)
-    def _slice_from_full(full_candles: List[Dict[str, Any]], bars: int, label: str) -> Dict[str, Any]:
-        full_analyzed = _analyze_slice(full_candles, label)
+    def _slice_from_pre(pre_analyzed: Dict[str, Any], bars: int, label: str) -> Dict[str, Any]:
+        full_candles = pre_analyzed["candles"]
+        ind = pre_analyzed["indicators"]
         if len(full_candles) <= bars:
             sliced_candles = full_candles
-            sliced_ind = full_analyzed["indicators"]
+            sliced_ind = ind
         else:
             offset = len(full_candles) - bars
             sliced_candles = full_candles[offset:]
-            ind = full_analyzed["indicators"]
             sliced_ind = {
                 "sma5": ind["sma5"][offset:],
                 "sma25": ind["sma25"][offset:],
                 "sma75": ind["sma75"][offset:],
                 "sma200": ind["sma200"][offset:],
+                "wma5": ind["wma5"][offset:],
+                "wma25": ind["wma25"][offset:],
+                "wma75": ind["wma75"][offset:],
                 "ema12": ind["ema12"][offset:],
                 "ema26": ind["ema26"][offset:],
                 "bb": {k: v[offset:] for k, v in ind["bb"].items()},
@@ -588,32 +782,104 @@ async def get_technical_chart_data(symbol: str, force_refresh: bool = False) -> 
                 "rsi14": ind["rsi14"][offset:],
                 "macd": {k: v[offset:] for k, v in ind["macd"].items()},
                 "ichimoku": {k: v[offset:] for k, v in ind["ichimoku"].items()},
+                "obv": ind["obv"][offset:],
+                "stoch": {k: v[offset:] for k, v in ind["stoch"].items()},
+                "mom10": ind["mom10"][offset:],
+                "cci20": ind["cci20"][offset:],
+                "dmi14": {k: v[offset:] for k, v in ind["dmi14"].items()},
+                "willr14": ind["willr14"][offset:],
             }
-        # Re-run local pivots/patterns/return on the visible window so support/resistance/fib match visible chart!
-        local_meta = _analyze_slice(sliced_candles, label)["summary"]
+
+        # Local visible-window pivots, candlestick patterns, volume profile
+        closes = [c["close"] for c in sliced_candles]
+        last_c = closes[-1]
+        pct_change = round(((last_c - closes[0]) / max(closes[0], 1e-6)) * 100.0, 2)
+        s5, s25, s75 = sliced_ind["sma5"][-1], sliced_ind["sma25"][-1], sliced_ind["sma75"][-1]
+        if s5 and s25 and s75 and s5 > s25 > s75:
+            trend, trend_code = "強い上昇トレンド（パーフェクトオーダー）", "up"
+        elif s5 and s25 and s75 and s5 < s25 < s75:
+            trend, trend_code = "下降トレンド（逆パーフェクトオーダー）", "down"
+        elif pct_change >= 5.0 and (s25 is None or last_c >= s25):
+            trend, trend_code = "上昇トレンド", "up"
+        elif pct_change <= -5.0 and (s25 is None or last_c <= s25):
+            trend, trend_code = "下降トレンド", "down"
+        else:
+            trend, trend_code = "レンジ・保ち合い", "range"
+
+        pivots = _detect_pivots_and_patterns(sliced_candles)
+        candle_patterns = _detect_candlestick_patterns(sliced_candles)
         cross_markers, gaps = _extract_cross_markers_and_gaps(sliced_candles, sliced_ind)
+        vol_profile = _volume_profile(sliced_candles, bins=16)
+
         vols = [c.get("volume") or 0 for c in sliced_candles]
         v5 = sum(vols[-5:]) / max(1, min(5, len(vols)))
         v20 = sum(vols[-20:]) / max(1, min(20, len(vols)))
         vol_ratio = round(v5 / v20, 2) if v20 > 0 else None
 
-        local_meta["rsi14"] = sliced_ind["rsi14"][-1]
-        local_meta["atr14"] = _round_opt(sliced_ind["atr14"][-1], 2)
-        local_meta["bb_bandwidth_pct"] = sliced_ind["bb"]["bandwidth_pct"][-1]
-        local_meta["macd_latest"] = {
-            "macd": _round_opt(sliced_ind["macd"]["macd"][-1], 2),
-            "signal": _round_opt(sliced_ind["macd"]["signal"][-1], 2),
-            "hist": _round_opt(sliced_ind["macd"]["hist"][-1], 2),
+        obv_arr = sliced_ind["obv"]
+        obv_trend = "横ばい"
+        if len(obv_arr) >= 6:
+            obv_diff = obv_arr[-1] - obv_arr[-6]
+            if obv_diff > 0:
+                obv_trend = "増加（買い蓄積）"
+            elif obv_diff < 0:
+                obv_trend = "減少（売り流出）"
+
+        bw_latest = sliced_ind["bb"]["bandwidth_pct"][-1]
+        vol_state = (
+            "スクイーズ（ボラ縮小・放れ前兆）" if (bw_latest is not None and bw_latest < 8.0) else
+            "エクスパンション（ボラ拡大・トレンド発生）" if (bw_latest is not None and bw_latest > 22.0) else
+            "通常ボラティリティ"
+        )
+
+        # Recent crosses summary
+        recent_crosses = [
+            {"type": m["type"], "label": m["label"], "date": m["date"]}
+            for m in cross_markers if m["idx"] >= max(0, len(sliced_candles) - 10)
+        ][-4:]
+
+        local_meta = {
+            "last_close": last_c,
+            "period_return_pct": pct_change,
+            "trend": trend,
+            "trend_code": trend_code,
+            "crosses": recent_crosses,
+            "rsi14": sliced_ind["rsi14"][-1],
+            "atr14": _round_opt(sliced_ind["atr14"][-1], 2),
+            "bb_bandwidth_pct": bw_latest,
+            "volatility_state": vol_state,
+            "adx14": sliced_ind["dmi14"]["adx"][-1],
+            "plus_di": sliced_ind["dmi14"]["plus_di"][-1],
+            "minus_di": sliced_ind["dmi14"]["minus_di"][-1],
+            "stoch_k": sliced_ind["stoch"]["k"][-1],
+            "stoch_d": sliced_ind["stoch"]["d"][-1],
+            "cci20": sliced_ind["cci20"][-1],
+            "williams_r": sliced_ind["willr14"][-1],
+            "obv_trend": obv_trend,
+            "poc_price": vol_profile["poc_price"],
+            "volume_profile": vol_profile,
+            "macd_latest": {
+                "macd": _round_opt(sliced_ind["macd"]["macd"][-1], 2),
+                "signal": _round_opt(sliced_ind["macd"]["signal"][-1], 2),
+                "hist": _round_opt(sliced_ind["macd"]["hist"][-1], 2),
+            },
+            "sma_latest": {
+                "sma5": _round_opt(sliced_ind["sma5"][-1], 2),
+                "sma25": _round_opt(sliced_ind["sma25"][-1], 2),
+                "sma75": _round_opt(sliced_ind["sma75"][-1], 2),
+                "sma200": _round_opt(sliced_ind["sma200"][-1], 2),
+            },
+            "volume_ratio_5v20": vol_ratio,
+            "support": pivots["support"],
+            "resistance": pivots["resistance"],
+            "neckline": pivots["neckline"],
+            "candlestick_patterns": candle_patterns,
+            "chart_patterns": pivots["chart_patterns"],
+            "auto_lines": pivots["auto_lines"],
+            "fib_anchor": pivots["fib_anchor"],
+            "cross_markers": cross_markers,
+            "gaps": gaps,
         }
-        local_meta["sma_latest"] = {
-            "sma5": _round_opt(sliced_ind["sma5"][-1], 2),
-            "sma25": _round_opt(sliced_ind["sma25"][-1], 2),
-            "sma75": _round_opt(sliced_ind["sma75"][-1], 2),
-            "sma200": _round_opt(sliced_ind["sma200"][-1], 2),
-        }
-        local_meta["volume_ratio_5v20"] = vol_ratio
-        local_meta["cross_markers"] = cross_markers
-        local_meta["gaps"] = gaps
         return {
             "label": label,
             "count": len(sliced_candles),
@@ -623,12 +889,17 @@ async def get_technical_chart_data(symbol: str, force_refresh: bool = False) -> 
         }
 
     timeframes = {
-        "2w": _slice_from_full(daily_3y, 12, "2週間（日足）"),
-        "1m": _slice_from_full(daily_3y, 24, "1か月（日足）"),
-        "3m": _slice_from_full(daily_3y, 65, "3か月（日足）"),
-        "6m": _slice_from_full(daily_3y, 130, "6か月（日足）"),
-        "1d": _slice_from_full(daily_3y, 250, "日足（1年）"),
-        "1w": _slice_from_full(weekly_5y if len(weekly_5y) >= 20 else daily_3y, 156, "週足（3年）"),
+        "5d": _slice_from_pre(pre_hourly if pre_hourly else pre_daily, 40 if pre_hourly else 5, "5日（1時間足）" if pre_hourly else "5日（日足）"),
+        "2w": _slice_from_pre(pre_daily, 10, "10日（2週間・日足）"),
+        "1m": _slice_from_pre(pre_daily, 22, "1か月（日足）"),
+        "2m": _slice_from_pre(pre_daily, 44, "2か月（日足）"),
+        "3m": _slice_from_pre(pre_daily, 65, "3か月（日足）"),
+        "6m": _slice_from_pre(pre_daily, 130, "6か月（日足）"),
+        "1y": _slice_from_pre(pre_daily, 250, "1年（日足）"),
+        "2y": _slice_from_pre(pre_daily, 500, "2年（日足）"),
+        "3y": _slice_from_pre(pre_weekly, 156, "3年（週足）"),
+        "5y": _slice_from_pre(pre_weekly, 260, "5年（週足）"),
+        "10y": _slice_from_pre(pre_weekly, 520, "10年（週足）"),
     }
 
     result = {

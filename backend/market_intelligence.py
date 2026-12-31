@@ -15,6 +15,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from .translator import translate_titles_to_ja
+
 _INTEL_CACHE: Dict[str, Tuple[float, Any]] = {}
 _INTEL_TTL_SEC = 10800  # 3 hours server-side cache
 
@@ -251,9 +253,19 @@ async def get_topdown_policy_feed(force_refresh: bool = False) -> Dict[str, Any]
         })
     active_themes.sort(key=lambda x: x["news_count"], reverse=True)
 
+    top_events = mapped_events[:18]
+    if top_events:
+        try:
+            ja_ev = await translate_titles_to_ja([e["title"] for e in top_events])
+            for e, jt in zip(top_events, ja_ev):
+                if jt:
+                    e["title"] = jt
+        except Exception:
+            pass
+
     out = {
         "as_of": datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M"),
-        "events": mapped_events[:18],
+        "events": top_events,
         "themes": active_themes,
     }
     _INTEL_CACHE["topdown"] = (now, out)
@@ -315,10 +327,20 @@ async def get_wallst_ratings_feed(force_refresh: bool = False) -> Dict[str, Any]
             })
 
     items.sort(key=lambda x: x.get("published_at") or "", reverse=True)
+    top_items = items[:30]
+    if top_items:
+        try:
+            ja_rt = await translate_titles_to_ja([x["title"] for x in top_items])
+            for x, jt in zip(top_items, ja_rt):
+                if jt:
+                    x["title"] = jt
+        except Exception:
+            pass
+
     out = {
         "as_of": datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M"),
         "firms": [b[0] for b in MAJOR_BANKS],
-        "items": items[:30],
+        "items": top_items,
     }
     _INTEL_CACHE["ratings"] = (now, out)
     return out

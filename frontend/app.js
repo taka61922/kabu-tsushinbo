@@ -788,8 +788,19 @@
         </div>
       </section>
 
+      <!-- Sleek Sticky Quick-Jump Bar -->
+      <nav class="report-quick-nav" aria-label="レポート内ジャンプ">
+        <a href="#section-turnaround">🔄 変化点・四季報順</a>
+        <a href="#section-ai-panel">✨ AI多角分析</a>
+        <a href="#section-technical-chart">📈 詳細チャート(11期間)</a>
+        <a href="#section-valuation">💰 買い判定・適正買値</a>
+        <a href="#section-seasonality">📅 3年季節周期</a>
+        <a href="#section-pillars">📊 4軸通信簿詳細</a>
+        <a href="#section-news">📰 開示・ニュース(日本語)</a>
+      </nav>
+
       <!-- A2. Turnaround (変化点検知) & Shikiho Check-Order Quick Sheet -->
-      <section class="shikiho-turnaround-grid" aria-label="変化点検知・四季報チェック順クイックシート">
+      <section class="shikiho-turnaround-grid" id="section-turnaround" aria-label="変化点検知・四季報チェック順クイックシート">
         <!-- Proposal 1: Turnaround / Change-Point Analysis -->
         <div class="panel-card turnaround-card ta-border-${escHtml(ta.level || "none")}">
           <div class="panel-head-row" style="margin-bottom:10px;">
@@ -940,13 +951,13 @@
         `;
       })()}
 
-      <!-- A4. Detailed Technical Chart (Candlesticks, Trend/Volatility, Drawing, Fibonacci & AI Chart Analysis) -->
+      <!-- A4. Detailed Technical Chart (11 Periods, Candlesticks, Trend/Volatility/Volume Profile, Drawing, Fibonacci & AI Chart Analysis) -->
       <section class="panel-card" id="section-technical-chart">
         <div class="panel-head-row" style="margin-bottom:10px;">
           <div>
-            <span class="section-kicker">DETAILED TECHNICAL CHART · 日本式ローソク足（陽線赤／陰線青）</span>
-            <h2 class="section-title">詳細テクニカルチャート（トレンド・ボラ・直線・フィボナッチ）</h2>
-            <p class="section-sub">2週間〜週足(3年)の切替、SMA/EMA/一目均衡表/ボリンジャー/RSI/MACD/ATR、直線・水平線・リトレースメント・ファン・アーク描画に対応。</p>
+            <span class="section-kicker">DETAILED TECHNICAL CHART · 11期間（5日〜10年）日本式ローソク足</span>
+            <h2 class="section-title">詳細テクニカルチャート（価格帯別出来高・トレンド・オシレーター・描画）</h2>
+            <p class="section-sub">5日〜10年の11期間切替、SMA(5/25/75/200)・WMA・EMA・一目均衡表・価格帯別出来高(POC)・ボリンジャー、サブ指標10種（OBV/MACD/ストキャスティクス/RSI/CCI/DMI・ADX/ATR/ウィリアムズ%R等）と描画に対応。</p>
           </div>
           <div class="panel-actions" style="flex-wrap:wrap;">
             ${(() => {
@@ -959,13 +970,13 @@
                   <option value="gemini-3.5-flash" ${m === "gemini-3.5-flash" ? "selected" : ""}>Flash (標準)</option>
                   <option value="gemini-3.5-pro" ${m === "gemini-3.5-pro" ? "selected" : ""}>Pro (高精度)</option>
                 </select>
-                <button id="btn-ai-chart-analysis" class="btn-primary" type="button">✨ ⑤ AIチャート分析（6時間軸＋未来6期間予想）</button>
+                <button id="btn-ai-chart-analysis" class="btn-primary" type="button">✨ ⑤ AIチャート分析（多時間軸＋未来6期間予想）</button>
               `;
             })()}
           </div>
         </div>
         <div id="tech-chart-mount" class="tc-mount-wrap">
-          <div class="ai-loading">📈 詳細ローソク足・テクニカル指標（6時間軸）を読み込み中...</div>
+          <div class="ai-loading">📈 詳細ローソク足・11期間テクニカル指標を読み込み中...</div>
         </div>
         <div id="ai-chart-result" class="ai-result-box hidden"></div>
       </section>
@@ -1152,7 +1163,7 @@
       </section>
 
       <!-- D. 4-Pillar Detailed Breakdown -->
-      <section aria-label="4軸通信簿詳細">
+      <section id="section-pillars" aria-label="4軸通信簿詳細">
         <div class="pillars-grid">
           ${r.pillars
             .map(
@@ -1201,14 +1212,7 @@
         </div>
       </section>
 
-      <!-- E. 3-Year Price History, PL/BS/CF & JPX Short Selling -->
-      <section class="panel-card">
-        <span class="section-kicker">3-YEAR PRICE CHART</span>
-        <h2 class="section-title">過去3年間の月次株価推移 ＆ 適正買値ライン</h2>
-        <div class="chart-box" style="margin-top:12px;margin-bottom:0;">
-          ${buildPriceHistorySvg(r)}
-        </div>
-      </section>
+      <!-- E. PL/BS/CF & JPX Short Selling (3-Year price chart consolidated into interactive 11-period Technical Chart above) -->
 
       ${
         (r.annual_trends && r.annual_trends.length) || (r.jpx_context && (r.jpx_context.short_positions || []).length)
@@ -1311,7 +1315,7 @@
           : ""
       }
 
-      <section class="panel-card">
+      <section class="panel-card" id="section-news">
         <div class="panel-head-row">
           <div>
             <span class="section-kicker">DISCLOSURES & NEWS FEED</span>

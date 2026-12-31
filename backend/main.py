@@ -756,14 +756,22 @@ async def api_ai_chart_analysis(
     eff_model = (req.model_override or "").strip() or default_model
     try:
         tech_data = await get_technical_chart_data(req.symbol)
-        tf_summaries = {
-            k: {
+        all_tfs = tech_data.get("timeframes") or {}
+        core_keys = ["2w", "1m", "3m", "6m", "1y", "3y"]
+        if req.active_tf in all_tfs and req.active_tf not in core_keys:
+            core_keys.append(req.active_tf)
+        tf_summaries = {}
+        for k in core_keys:
+            v = all_tfs.get(k)
+            if not v:
+                continue
+            sm = dict(v.get("summary") or {})
+            sm.pop("volume_profile", None)  # keep poc_price, drop raw histogram bins to save tokens
+            tf_summaries[k] = {
                 "label": v.get("label"),
                 "count": v.get("count"),
-                "summary": v.get("summary"),
+                "summary": sm,
             }
-            for k, v in (tech_data.get("timeframes") or {}).items()
-        }
         result, call_usage = await generate_ai_chart_analysis(
             api_key, eff_model, req.symbol, req.name, req.currency, req.active_tf, tf_summaries
         )

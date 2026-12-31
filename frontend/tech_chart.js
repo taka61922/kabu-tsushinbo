@@ -9,12 +9,31 @@
 
 window.KabuTechChart = (() => {
   const TF_ORDER = [
-    { key: "2w", label: "2週間" },
+    { key: "5d", label: "5日" },
+    { key: "2w", label: "10日" },
     { key: "1m", label: "1か月" },
+    { key: "2m", label: "2か月" },
     { key: "3m", label: "3か月" },
     { key: "6m", label: "6か月" },
-    { key: "1d", label: "日足(1年)" },
-    { key: "1w", label: "週足(3年)" },
+    { key: "1y", label: "1年" },
+    { key: "2y", label: "2年" },
+    { key: "3y", label: "3年" },
+    { key: "5y", label: "5年" },
+    { key: "10y", label: "10年" },
+  ];
+
+  const SUB_OPTIONS = [
+    { key: "vol", label: "出来高" },
+    { key: "obv", label: "オンバランスボリューム (OBV)" },
+    { key: "macd", label: "MACD (12, 26, 9)" },
+    { key: "stoch", label: "スローストキャスティクス" },
+    { key: "mom", label: "モメンタム (10)" },
+    { key: "rsi", label: "相対力指数 (RSI 14)" },
+    { key: "cci", label: "CCI (20)" },
+    { key: "dmi", label: "DMI / ADX (14)" },
+    { key: "atr", label: "ボラティリティ (ATR 14)" },
+    { key: "willr", label: "ウィリアムズ%R (14)" },
+    { key: "none", label: "なし（サブ非表示）" },
   ];
 
   const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0];
@@ -24,7 +43,9 @@ window.KabuTechChart = (() => {
     showSma25: "【SMA25（25日移動平均線・緑）】約1か月の平均値。日本株で最も意識される中期トレンド＆押し目の目安です。",
     showSma75: "【SMA75（75日移動平均線・紫）】約3か月の平均値。中長期の上昇／下落基調の分水嶺です。",
     showSma200: "【SMA200（200日移動平均線・灰破線）】約1年の平均値。機関投資家が強気／弱気相場を判断する最重要ラインです。",
-    showEma: "【EMA(12/26)】直近価格に重みを置く指数平滑移動平均線。SMAより早くトレンド変化に反応します。",
+    showWma: "【WMA（加重移動平均線 5/25/75）】直近の価格ほど線形に重みを大きくした移動平均線。SMAよりトレンド転換を早く察知します。",
+    showEma: "【EMA(12/26)】直近価格に指数的な重みを置く移動平均線。MACDのベースにもなる反応の速いトレンド指標です。",
+    showVolProfile: "【価格帯別出来高（Volume Profile / POC）】価格帯ごとの出来高の厚みを左側に横棒表示。最も出来高が多い価格帯（POC・橙線）は強力な支持・抵抗（しこり）になります。",
     showIchi: "【一目均衡表（転換線・基準線・雲）】ローソク足が「雲」の上なら強気圏、雲の下なら弱気圏。雲は厚い支持帯／抵抗帯になります。",
     showBB: "【ボリンジャーバンド(±1σ/±2σ)】価格の振れ幅（ボラティリティ）を表示。バンドが狭まる(スクイーズ)と大きく放れる前兆です。",
     showCrossMarks: "【GC/DC 点線○マーク】短期線が長期線を上抜く「ゴールデンクロス(橙○=買いサイン)」と下抜く「デッドクロス(紫○=売りサイン)」を表示します。",
@@ -37,10 +58,17 @@ window.KabuTechChart = (() => {
     showAutoFibRetrace: "【自動フィボナッチ・リトレースメント】表示期間の最高値・最安値から黄金比の押し目／戻り目安ラインを自動描画します。",
     showAutoFibFan: "【自動フィボナッチ・ファン】高安から38.2% / 50% / 61.8%の放射状トレンドラインを引き、角度別の支持・抵抗を確認します。",
     showAutoFibArc: "【自動フィボナッチ・アーク】時間と価格の両面から38.2% / 50% / 61.8%の円弧を描き、反転しやすい節目を探ります。",
+    none: "【サブチャート非表示】ローソク足メインチャートを広くシンプルに表示します。",
     vol: "【出来高】売買の活発さ。ブレイクアウト時に出来高が伴うと信頼度が高まります。",
+    obv: "【オンバランスボリューム (OBV)】上昇日の出来高を加算・下落日を減算した累積出来高。株価より先に大口の買い集め・売り抜けを察知します。",
     rsi: "【RSI(14)】買われすぎ（70以上）・売られすぎ（30以下）を測るオシレーター系指標です。",
     macd: "【MACD(12,26,9)】トレンドの勢いと転換点を測る指標。青線が橙線を上抜けると上昇サインです。",
-    atr: "【ATR(14)】1日あたりの平均値幅（ボラティリティ）。数値が大きいほど値動きが荒く、損切り幅の目安になります。",
+    stoch: "【スローストキャスティクス(%K/%D)】レンジ相場での買われすぎ(80以上)・売られすぎ(20以下)と短期の反転タイミングを捉えます。",
+    mom: "【モメンタム(10)】10営業日前との価格差。0ラインを上抜けると上昇加速、下抜けると下落加速のサインです。",
+    cci: "【CCI(20)】平均値からの乖離度合いを測る指標。+100超えで強い上昇勢い、-100割れで売られすぎ・反転警戒を示します。",
+    dmi: "【DMI / ADX(14)】緑(+DI)が赤(-DI)の上なら上昇優位。黒線(ADX)が25以上で強いトレンド発生中、20未満はレンジ相場を示します。",
+    atr: "【ボラティリティ (ATR 14)】1日あたりの平均値幅。数値が大きいほど値動きが荒く、損切り幅の目安になります。",
+    willr: "【ウィリアムズ%R(14)】-20以上で買われすぎ、-80以下で売られすぎを敏感に示す短期逆張りオシレーターです。",
   };
 
   function esc(s) {
@@ -68,14 +96,16 @@ window.KabuTechChart = (() => {
       showSma25: true,
       showSma75: true,
       showSma200: false,
+      showWma: false,
       showEma: false,
+      showVolProfile: true,
       showIchi: false,
       showBB: true,
       showCrossMarks: true,
       showAutoLines: true,
       showFutureZone: true,
       showGuide: false,
-      subMode: "vol", // vol | rsi | macd | atr
+      subMode: "vol", // none | vol | obv | macd | stoch | mom | rsi | cci | dmi | atr | willr
       tool: "cursor", // cursor | trendline | hline | fib_retrace | fib_fan | fib_arc
       showAutoFibRetrace: false,
       showAutoFibFan: false,
@@ -103,8 +133,8 @@ window.KabuTechChart = (() => {
 
       const W = 980;
       const mainH = 340;
-      const subH = 95;
-      const H = mainH + subH + 30;
+      const subH = st.subMode === "none" ? 0 : 104;
+      const H = mainH + subH + (subH > 0 ? 28 : 8);
       const padL = 14;
       const padR = 78;
       const padT = 20;
@@ -276,15 +306,39 @@ window.KabuTechChart = (() => {
         bbSvg += polyPath(ind.bb.mid, "#0284c7", 1.2);
       }
 
-      // Split SMA / EMA
+      // Split SMA / WMA / EMA
       let maSvg = "";
       if (st.showSma5) maSvg += polyPath(ind.sma5, "#f97316", 1.4);
       if (st.showSma25) maSvg += polyPath(ind.sma25, "#16a34a", 1.6);
       if (st.showSma75) maSvg += polyPath(ind.sma75, "#7c3aed", 1.6);
       if (st.showSma200) maSvg += polyPath(ind.sma200, "#475569", 1.7, "5 3");
+      if (st.showWma) {
+        maSvg += polyPath(ind.wma5, "#ea580c", 1.2, "2 2");
+        maSvg += polyPath(ind.wma25, "#059669", 1.3, "2 2");
+        maSvg += polyPath(ind.wma75, "#6d28d9", 1.3, "2 2");
+      }
       if (st.showEma) {
         maSvg += polyPath(ind.ema12, "#ec4899", 1.3, "3 2");
         maSvg += polyPath(ind.ema26, "#0d9488", 1.3, "3 2");
+      }
+
+      // Volume Profile (価格帯別出来高 horizontal bars on left + POC line)
+      let vpSvg = "";
+      if (st.showVolProfile && sum.volume_profile && Array.isArray(sum.volume_profile.bins) && sum.volume_profile.bins.length) {
+        const maxBarW = Math.min(115, histW * 0.16);
+        const pocPrice = sum.volume_profile.poc_price;
+        for (const b of sum.volume_profile.bins) {
+          const yTop = yOf(b.high);
+          const yBot = yOf(b.low);
+          const bh = Math.max(1.5, Math.abs(yBot - yTop) - 1);
+          const bw = (b.pct / 100) * maxBarW;
+          const isPoc = b.pct >= 99.5;
+          vpSvg += `<rect x="${padL}" y="${Math.min(yTop, yBot).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${isPoc ? "rgba(245,158,11,0.34)" : "rgba(100,116,139,0.16)"}" rx="1"><title>価格帯 ${esc(fmtP(b.low, csym, cur))}〜${esc(fmtP(b.high, csym, cur))} / 出来高 ${Number(b.volume || 0).toLocaleString("ja-JP")}</title></rect>`;
+        }
+        if (pocPrice != null) {
+          const py = yOf(pocPrice);
+          vpSvg += `<line x1="${padL}" y1="${py.toFixed(1)}" x2="${nowX.toFixed(1)}" y2="${py.toFixed(1)}" stroke="#f59e0b" stroke-width="1.1" stroke-dasharray="3 3" opacity="0.7" /><text x="${(padL + maxBarW + 4).toFixed(1)}" y="${(py - 2).toFixed(1)}" fill="#d97706" font-size="9" font-weight="700">POC ${esc(fmtP(pocPrice, csym, cur))}</text>`;
+        }
       }
 
       // Candlesticks (Japanese: Bullish = Red #dc2626, Bearish = Blue #2563eb)
@@ -424,59 +478,105 @@ window.KabuTechChart = (() => {
         drawSvg += `<circle cx="${xOf(st.pendingPoint.idx).toFixed(1)}" cy="${yOf(st.pendingPoint.price).toFixed(1)}" r="4.5" fill="#f59e0b" stroke="#fff" stroke-width="1.5" />`;
       }
 
-      // Sub-chart
-      const subTop = mainH + 14;
-      const subPlotH = subH - 18;
-      let subSvg = `<rect x="${padL}" y="${subTop}" width="${histW}" height="${subPlotH}" fill="var(--bg-muted)" opacity="0.45" rx="4" />`;
-      if (st.subMode === "vol") {
-        const maxVol = Math.max(...candles.map((c) => c.volume || 0), 1);
-        subSvg += candles
-          .map((c, i) => {
-            const x = xOf(i);
-            const vh = ((c.volume || 0) / maxVol) * (subPlotH - 6);
-            const col = c.close >= c.open ? "rgba(220,38,38,0.55)" : "rgba(37,99,235,0.55)";
-            return `<rect x="${(x - candleW / 2).toFixed(1)}" y="${(subTop + subPlotH - vh).toFixed(1)}" width="${candleW.toFixed(1)}" height="${vh.toFixed(1)}" fill="${col}" />`;
-          })
-          .join("");
-        subSvg += `<text x="${padL + 6}" y="${subTop + 12}" fill="var(--ink-muted)" font-size="10">出来高${sum.volume_ratio_5v20 != null ? `（直近5日/20日比: ${sum.volume_ratio_5v20}倍）` : ""}</text>`;
-      } else if (st.subMode === "rsi") {
-        const yRsi = (v) => subTop + (1 - v / 100) * subPlotH;
-        subSvg += `<line x1="${padL}" y1="${yRsi(70).toFixed(1)}" x2="${nowX}" y2="${yRsi(70).toFixed(1)}" stroke="#dc2626" stroke-dasharray="3 3" opacity="0.5" />`;
-        subSvg += `<line x1="${padL}" y1="${yRsi(30).toFixed(1)}" x2="${nowX}" y2="${yRsi(30).toFixed(1)}" stroke="#16a34a" stroke-dasharray="3 3" opacity="0.5" />`;
-        let d = ""; let started = false;
-        (ind.rsi14 || []).forEach((v, i) => {
-          if (v == null) { started = false; return; }
-          d += `${started ? " L " : " M "}${xOf(i).toFixed(1)} ${yRsi(v).toFixed(1)}`;
-          started = true;
-        });
-        if (d) subSvg += `<path d="${d}" fill="none" stroke="#8b5cf6" stroke-width="1.5" />`;
-        subSvg += `<text x="${padL + 6}" y="${subTop + 12}" fill="var(--ink-muted)" font-size="10">RSI(14): ${sum.rsi14 != null ? sum.rsi14 : "—"} (70買われすぎ / 30売られすぎ)</text>`;
-      } else if (st.subMode === "macd") {
-        const mArr = ind.macd?.macd || [], sArr = ind.macd?.signal || [], hArr = ind.macd?.hist || [];
-        const allM = [...mArr, ...sArr, ...hArr].filter((v) => v != null);
-        const maxAbs = Math.max(...allM.map((v) => Math.abs(v)), 0.01);
-        const yM = (v) => subTop + subPlotH / 2 - (v / maxAbs) * (subPlotH * 0.44);
-        subSvg += `<line x1="${padL}" y1="${(subTop + subPlotH / 2).toFixed(1)}" x2="${nowX}" y2="${(subTop + subPlotH / 2).toFixed(1)}" stroke="var(--border)" />`;
-        hArr.forEach((v, i) => {
-          if (v == null) return;
-          const x = xOf(i), y0 = subTop + subPlotH / 2, yv = yM(v);
-          subSvg += `<rect x="${(x - candleW / 2).toFixed(1)}" y="${Math.min(y0, yv).toFixed(1)}" width="${candleW.toFixed(1)}" height="${Math.abs(yv - y0).toFixed(1)}" fill="${v >= 0 ? "rgba(22,163,74,0.55)" : "rgba(220,38,38,0.55)"}" />`;
-        });
-        const lineM = (arr, col) => {
-          let d = ""; let stt = false;
-          arr.forEach((v, i) => { if (v == null) { stt = false; return; } d += `${stt ? " L " : " M "}${xOf(i).toFixed(1)} ${yM(v).toFixed(1)}`; stt = true; });
-          return d ? `<path d="${d}" fill="none" stroke="${col}" stroke-width="1.3" />` : "";
-        };
-        subSvg += lineM(mArr, "#2563eb") + lineM(sArr, "#f97316");
-        subSvg += `<text x="${padL + 6}" y="${subTop + 12}" fill="var(--ink-muted)" font-size="10">MACD (12, 26, 9)</text>`;
-      } else if (st.subMode === "atr") {
-        const aArr = ind.atr14 || [];
-        const maxA = Math.max(...aArr.filter((v) => v != null), 0.01);
-        const yA = (v) => subTop + subPlotH - (v / maxA) * (subPlotH - 12) - 4;
+      // Sub-chart (10 indicators + none)
+      const subTop = mainH + 12;
+      const subPlotH = Math.max(0, subH - 16);
+      let subSvg = "";
+      const subLine = (arr, yFn, col, width = 1.4, dash = "") => {
+        if (!arr) return "";
         let d = ""; let stt = false;
-        aArr.forEach((v, i) => { if (v == null) { stt = false; return; } d += `${stt ? " L " : " M "}${xOf(i).toFixed(1)} ${yA(v).toFixed(1)}`; stt = true; });
-        if (d) subSvg += `<path d="${d}" fill="none" stroke="#0ea5e9" stroke-width="1.5" />`;
-        subSvg += `<text x="${padL + 6}" y="${subTop + 12}" fill="var(--ink-muted)" font-size="10">ATR(14): ${sum.atr14 != null ? sum.atr14 : "—"} · ${esc(sum.volatility_state || "")}</text>`;
+        arr.forEach((v, i) => {
+          if (v == null || !Number.isFinite(v)) { stt = false; return; }
+          d += `${stt ? " L " : " M "}${xOf(i).toFixed(1)} ${yFn(v).toFixed(1)}`;
+          stt = true;
+        });
+        return d ? `<path d="${d}" fill="none" stroke="${col}" stroke-width="${width}" ${dash ? `stroke-dasharray="${dash}"` : ""} />` : "";
+      };
+
+      if (st.subMode !== "none" && subPlotH > 20) {
+        subSvg = `<rect x="${padL}" y="${subTop}" width="${histW}" height="${subPlotH}" fill="var(--bg-muted)" opacity="0.45" rx="4" />`;
+        if (st.subMode === "vol") {
+          const maxVol = Math.max(...candles.map((c) => c.volume || 0), 1);
+          subSvg += candles
+            .map((c, i) => {
+              const x = xOf(i);
+              const vh = ((c.volume || 0) / maxVol) * (subPlotH - 14);
+              const col = c.close >= c.open ? "rgba(220,38,38,0.55)" : "rgba(37,99,235,0.55)";
+              return `<rect x="${(x - candleW / 2).toFixed(1)}" y="${(subTop + subPlotH - vh).toFixed(1)}" width="${candleW.toFixed(1)}" height="${vh.toFixed(1)}" fill="${col}" />`;
+            })
+            .join("");
+          subSvg += `<text x="${padL + 6}" y="${subTop + 12}" fill="var(--ink-muted)" font-size="10">出来高${sum.volume_ratio_5v20 != null ? `（直近5日/20日比: ${sum.volume_ratio_5v20}倍）` : ""}</text>`;
+        } else if (st.subMode === "obv") {
+          const arr = ind.obv || [];
+          const lo = Math.min(...arr, 0), hi = Math.max(...arr, 1);
+          const span = Math.max(1, hi - lo);
+          const yF = (v) => subTop + subPlotH - ((v - lo) / span) * (subPlotH - 18) - 4;
+          subSvg += subLine(arr, yF, "#0f766e", 1.6);
+          subSvg += `<text x="${padL + 6}" y="${subTop + 12}" fill="var(--ink-muted)" font-size="10">オンバランスボリューム (OBV) · 傾向: ${esc(sum.obv_trend || "—")}</text>`;
+        } else if (st.subMode === "rsi") {
+          const yRsi = (v) => subTop + (1 - v / 100) * (subPlotH - 10) + 5;
+          subSvg += `<line x1="${padL}" y1="${yRsi(70).toFixed(1)}" x2="${nowX}" y2="${yRsi(70).toFixed(1)}" stroke="#dc2626" stroke-dasharray="3 3" opacity="0.5" />`;
+          subSvg += `<line x1="${padL}" y1="${yRsi(30).toFixed(1)}" x2="${nowX}" y2="${yRsi(30).toFixed(1)}" stroke="#16a34a" stroke-dasharray="3 3" opacity="0.5" />`;
+          subSvg += subLine(ind.rsi14, yRsi, "#8b5cf6", 1.5);
+          subSvg += `<text x="${padL + 6}" y="${subTop + 12}" fill="var(--ink-muted)" font-size="10">RSI(14): ${sum.rsi14 != null ? sum.rsi14 : "—"} (70買われすぎ / 30売られすぎ)</text>`;
+        } else if (st.subMode === "macd") {
+          const mArr = ind.macd?.macd || [], sArr = ind.macd?.signal || [], hArr = ind.macd?.hist || [];
+          const allM = [...mArr, ...sArr, ...hArr].filter((v) => v != null);
+          const maxAbs = Math.max(...allM.map((v) => Math.abs(v)), 0.01);
+          const yM = (v) => subTop + subPlotH / 2 - (v / maxAbs) * (subPlotH * 0.42);
+          subSvg += `<line x1="${padL}" y1="${(subTop + subPlotH / 2).toFixed(1)}" x2="${nowX}" y2="${(subTop + subPlotH / 2).toFixed(1)}" stroke="var(--border)" />`;
+          hArr.forEach((v, i) => {
+            if (v == null) return;
+            const x = xOf(i), y0 = subTop + subPlotH / 2, yv = yM(v);
+            subSvg += `<rect x="${(x - candleW / 2).toFixed(1)}" y="${Math.min(y0, yv).toFixed(1)}" width="${candleW.toFixed(1)}" height="${Math.abs(yv - y0).toFixed(1)}" fill="${v >= 0 ? "rgba(22,163,74,0.55)" : "rgba(220,38,38,0.55)"}" />`;
+          });
+          subSvg += subLine(mArr, yM, "#2563eb", 1.4) + subLine(sArr, yM, "#f97316", 1.4);
+          subSvg += `<text x="${padL + 6}" y="${subTop + 12}" fill="var(--ink-muted)" font-size="10">MACD (12, 26, 9) · 青:MACD / 橙:シグナル</text>`;
+        } else if (st.subMode === "stoch") {
+          const kArr = ind.stoch?.k || [], dArr = ind.stoch?.d || [];
+          const yS = (v) => subTop + (1 - v / 100) * (subPlotH - 10) + 5;
+          subSvg += `<line x1="${padL}" y1="${yS(80).toFixed(1)}" x2="${nowX}" y2="${yS(80).toFixed(1)}" stroke="#dc2626" stroke-dasharray="3 3" opacity="0.5" />`;
+          subSvg += `<line x1="${padL}" y1="${yS(20).toFixed(1)}" x2="${nowX}" y2="${yS(20).toFixed(1)}" stroke="#16a34a" stroke-dasharray="3 3" opacity="0.5" />`;
+          subSvg += subLine(kArr, yS, "#2563eb", 1.4) + subLine(dArr, yS, "#f97316", 1.4);
+          subSvg += `<text x="${padL + 6}" y="${subTop + 12}" fill="var(--ink-muted)" font-size="10">スローストキャスティクス · %K: ${sum.stoch_k ?? "—"} / %D: ${sum.stoch_d ?? "—"} (80高値圏 / 20安値圏)</text>`;
+        } else if (st.subMode === "mom") {
+          const arr = ind.mom10 || [];
+          const valid = arr.filter((v) => v != null);
+          const maxAbs = Math.max(...valid.map((v) => Math.abs(v)), 0.01);
+          const yF = (v) => subTop + subPlotH / 2 - (v / maxAbs) * (subPlotH * 0.42);
+          subSvg += `<line x1="${padL}" y1="${(subTop + subPlotH / 2).toFixed(1)}" x2="${nowX}" y2="${(subTop + subPlotH / 2).toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 2" />`;
+          subSvg += subLine(arr, yF, "#0284c7", 1.5);
+          subSvg += `<text x="${padL + 6}" y="${subTop + 12}" fill="var(--ink-muted)" font-size="10">モメンタム (10) · 0ライン上で上昇勢い / 下で下落勢い</text>`;
+        } else if (st.subMode === "cci") {
+          const arr = ind.cci20 || [];
+          const valid = arr.filter((v) => v != null);
+          const maxAbs = Math.max(150, ...valid.map((v) => Math.abs(v)));
+          const yF = (v) => subTop + subPlotH / 2 - (v / maxAbs) * (subPlotH * 0.42);
+          subSvg += `<line x1="${padL}" y1="${yF(100).toFixed(1)}" x2="${nowX}" y2="${yF(100).toFixed(1)}" stroke="#dc2626" stroke-dasharray="3 3" opacity="0.5" />`;
+          subSvg += `<line x1="${padL}" y1="${yF(-100).toFixed(1)}" x2="${nowX}" y2="${yF(-100).toFixed(1)}" stroke="#16a34a" stroke-dasharray="3 3" opacity="0.5" />`;
+          subSvg += subLine(arr, yF, "#d97706", 1.5);
+          subSvg += `<text x="${padL + 6}" y="${subTop + 12}" fill="var(--ink-muted)" font-size="10">CCI(20): ${sum.cci20 ?? "—"} (+100強気 / -100売られすぎ)</text>`;
+        } else if (st.subMode === "dmi") {
+          const adx = ind.dmi14?.adx || [], pdi = ind.dmi14?.plus_di || [], mdi = ind.dmi14?.minus_di || [];
+          const maxV = Math.max(50, ...[...adx, ...pdi, ...mdi].filter((v) => v != null));
+          const yF = (v) => subTop + subPlotH - (v / maxV) * (subPlotH - 16) - 4;
+          subSvg += `<line x1="${padL}" y1="${yF(25).toFixed(1)}" x2="${nowX}" y2="${yF(25).toFixed(1)}" stroke="#64748b" stroke-dasharray="3 3" opacity="0.5" />`;
+          subSvg += subLine(pdi, yF, "#16a34a", 1.3) + subLine(mdi, yF, "#dc2626", 1.3) + subLine(adx, yF, "#0f172a", 1.7);
+          subSvg += `<text x="${padL + 6}" y="${subTop + 12}" fill="var(--ink-muted)" font-size="10">DMI/ADX(14) · ADX:${sum.adx14 ?? "—"} (25以上=強トレンド) / 緑+DI:${sum.plus_di ?? "—"} / 赤-DI:${sum.minus_di ?? "—"}</text>`;
+        } else if (st.subMode === "atr") {
+          const aArr = ind.atr14 || [];
+          const maxA = Math.max(...aArr.filter((v) => v != null), 0.01);
+          const yA = (v) => subTop + subPlotH - (v / maxA) * (subPlotH - 14) - 4;
+          subSvg += subLine(aArr, yA, "#0ea5e9", 1.5);
+          subSvg += `<text x="${padL + 6}" y="${subTop + 12}" fill="var(--ink-muted)" font-size="10">ボラティリティ ATR(14): ${sum.atr14 != null ? sum.atr14 : "—"} · ${esc(sum.volatility_state || "")}</text>`;
+        } else if (st.subMode === "willr") {
+          const arr = ind.willr14 || [];
+          const yW = (v) => subTop + ((-v) / 100) * (subPlotH - 12) + 6;
+          subSvg += `<line x1="${padL}" y1="${yW(-20).toFixed(1)}" x2="${nowX}" y2="${yW(-20).toFixed(1)}" stroke="#dc2626" stroke-dasharray="3 3" opacity="0.5" />`;
+          subSvg += `<line x1="${padL}" y1="${yW(-80).toFixed(1)}" x2="${nowX}" y2="${yW(-80).toFixed(1)}" stroke="#16a34a" stroke-dasharray="3 3" opacity="0.5" />`;
+          subSvg += subLine(arr, yW, "#9333ea", 1.5);
+          subSvg += `<text x="${padL + 6}" y="${subTop + 12}" fill="var(--ink-muted)" font-size="10">ウィリアムズ%R(14): ${sum.williams_r ?? "—"} (-20以上買われすぎ / -80以下売られすぎ)</text>`;
+        }
       }
 
       const hBtn = (key, label, dotCol = "") => `
@@ -493,14 +593,16 @@ window.KabuTechChart = (() => {
             ${TF_ORDER.map((t) => `<button class="tc-btn ${st.tf === t.key ? "active" : ""}" data-tc-tf="${t.key}" type="button">${t.label}</button>`).join("")}
           </div>
           <div class="tc-ind-group">
-            <span class="tc-grp-lbl">移動平均(分離):</span>
+            <span class="tc-grp-lbl">移動平均:</span>
             ${hBtn("showSma5", "SMA5", "#f97316")}
             ${hBtn("showSma25", "SMA25", "#16a34a")}
             ${hBtn("showSma75", "SMA75", "#7c3aed")}
             ${hBtn("showSma200", "SMA200", "#475569")}
+            ${hBtn("showWma", "WMA")}
             ${hBtn("showEma", "EMA")}
             ${hBtn("showIchi", "一目均衡表")}
-            <span class="tc-grp-lbl">ボラ・印:</span>
+            <span class="tc-grp-lbl">出来高・ボラ・印:</span>
+            ${hBtn("showVolProfile", "価格帯別出来高")}
             ${hBtn("showBB", "ボリンジャー")}
             ${hBtn("showCrossMarks", "GC/DC○・窓")}
             ${hBtn("showAutoLines", "サポレジ")}
@@ -521,8 +623,10 @@ window.KabuTechChart = (() => {
             <button class="tc-pill" id="tc-clear-draw-btn" type="button" style="color:var(--accent-vermilion);">🗑 クリア</button>
           </div>
           <div class="tc-sub-group">
-            <span class="tc-grp-lbl">サブ:</span>
-            ${["vol", "rsi", "macd", "atr"].map((k) => `<button class="tc-pill ${st.subMode === k ? "active" : ""}" data-tc-sub="${k}" data-tc-help="${k}" title="${esc(HELP_TEXT[k] || "")}" type="button">${{ vol: "出来高", rsi: "RSI", macd: "MACD", atr: "ATR" }[k]}</button>`).join("")}
+            <label class="tc-grp-lbl" for="tc-sub-select">サブ指標:</label>
+            <select id="tc-sub-select" class="tc-sub-select" data-tc-help="${esc(st.subMode)}" title="サブチャートに表示するテクニカル指標を選択">
+              ${SUB_OPTIONS.map((o) => `<option value="${o.key}" ${st.subMode === o.key ? "selected" : ""}>${o.label}</option>`).join("")}
+            </select>
             <button class="tc-pill ${st.showGuide ? "active" : ""}" id="tc-toggle-guide-btn" type="button">📖 見方早見表</button>
           </div>
         </div>
@@ -534,9 +638,9 @@ window.KabuTechChart = (() => {
           <div class="tc-guide-box">
             <div class="tc-guide-grid">
               <div><strong>⭕ ゴールデンクロス / デッドクロス</strong><br/>短期MAが長期MAを下から上抜く＝<span style="color:#d97706;font-weight:700;">GC（橙点線○・買いサイン）</span>。上から下抜く＝<span style="color:#9333ea;font-weight:700;">DC（紫点線○・売りサイン）</span>。</div>
-              <div><strong>📈 ダブルボトム / ダブルトップ</strong><br/>二番底（W型）のネックライン上抜けで上昇転換。二番天井（M型）のネックライン割れで下落警戒。</div>
-              <div><strong>🪟 窓開け（上窓・下窓）</strong><br/>前日高値より上で始まる（上窓）と強い買い勢い。開いた窓は後から「窓埋め」に戻りやすい傾向があります。</div>
-              <div><strong>🕯 ローソク足のヒゲと色</strong><br/><span style="color:#dc2626;font-weight:700;">赤＝陽線(上昇)</span>・<span style="color:#2563eb;font-weight:700;">青＝陰線(下落)</span>。長い下ヒゲ（カラカサ）は底堅さ、長い上ヒゲ（トンカチ・流れ星）は上値の重さ。</div>
+              <div><strong>📊 価格帯別出来高（POC）</strong><br/>左側の横棒が長い価格帯は売買が集中した「しこり」。橙のPOCラインを上抜けると支持線、下抜けると重い抵抗線になります。</div>
+              <div><strong>📈 DMI / ADX・OBV</strong><br/>ADXが25以上なら強いトレンド発生中。OBVが株価より先に上昇していれば大口の買い集めの兆候です。</div>
+              <div><strong>🕯 ローソク足・窓開け</strong><br/><span style="color:#dc2626;font-weight:700;">赤＝陽線</span>・<span style="color:#2563eb;font-weight:700;">青＝陰線</span>。長い下ヒゲ（カラカサ）は底堅さ、上窓は強い買い勢いを示します。</div>
             </div>
           </div>
         ` : ""}
@@ -545,6 +649,8 @@ window.KabuTechChart = (() => {
           <span>${esc(tfData.label)} · トレンド: <strong>${esc(sum.trend || "—")}</strong></span>
           <span>期間騰落: <strong class="${(sum.period_return_pct || 0) >= 0 ? "up" : "down"}">${sum.period_return_pct != null ? `${sum.period_return_pct >= 0 ? "+" : ""}${sum.period_return_pct}%` : "—"}</strong></span>
           <span>サポート: <strong>${esc(fmtP(sum.support, csym, cur))}</strong> / レジスタンス: <strong>${esc(fmtP(sum.resistance, csym, cur))}</strong></span>
+          ${sum.poc_price != null ? `<span>POC: <strong>${esc(fmtP(sum.poc_price, csym, cur))}</strong></span>` : ""}
+          ${sum.adx14 != null ? `<span>ADX: <strong>${sum.adx14}</strong></span>` : ""}
         </div>
 
         <div class="tc-svg-wrap">
@@ -554,6 +660,7 @@ window.KabuTechChart = (() => {
             ${xTicks}
             <g clip-path="url(#tc-clip)">
               ${futureSvg}
+              ${vpSvg}
               ${ichiSvg}
               ${bbSvg}
               ${maSvg}
@@ -625,13 +732,11 @@ window.KabuTechChart = (() => {
           render();
         });
       });
-      containerEl.querySelectorAll("[data-tc-sub]").forEach((b) => {
-        b.addEventListener("click", () => {
-          st.subMode = b.dataset.tcSub;
-          const txt = HELP_TEXT[st.subMode];
-          if (txt) st.helpText = txt;
-          render();
-        });
+      containerEl.querySelector("#tc-sub-select")?.addEventListener("change", (ev) => {
+        st.subMode = ev.target.value;
+        const txt = HELP_TEXT[st.subMode];
+        if (txt) st.helpText = txt;
+        render();
       });
       containerEl.querySelector("#tc-toggle-guide-btn")?.addEventListener("click", () => {
         st.showGuide = !st.showGuide;

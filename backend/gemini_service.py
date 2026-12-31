@@ -365,7 +365,9 @@ async def generate_ai_chart_analysis(
     """Feature 5: AI multi-timeframe technical chart analysis + AI lines + 6-horizon future forecast."""
     sys_prompt = (
         "あなたはプロフェッショナルなテクニカルアナリストです。"
-        "与えられた6つの時間軸（2週間・1か月・3か月・6か月・日足(1年)・週足(3年)）のトレンド、出来高比率、RSI、MACD、"
+        "与えられた複数時間軸（10日/2週間・1か月・3か月・6か月・1年(日足)・3年(週足)および表示中時間軸）のトレンド、出来高比率、"
+        "OBV（出来高蓄積・流出）、価格帯別出来高のPOC（最大出来高価格帯＝強力な支持・抵抗帯）、"
+        "RSI、MACD、DMI/ADX（トレンド強度と+DI/-DIの方向性）、スローストキャスティクス(%K/%D)、CCI、ウィリアムズ%R、"
         "ゴールデンクロス/デッドクロス、ローソク足パターン（大陽線/丸坊主/カラカサ/トンカチ/包み線/毛抜き/三兵/明星など）、"
         "チャートパターン（ダブルトップ/ボトム・トライアングル・ウェッジ・レクタングル・窓開け）、サポート/レジスタンス/ネックライン候補を総合的に分析し、"
         "日本語JSONで返してください。さらに未来の値動きシナリオとして【翌日・3日後・5日後(SMA5)・25日後(SMA25)・75日後(SMA75)・200日後(SMA200)】の6期間の方向性と予想価格目安を算出してください。"
@@ -373,17 +375,17 @@ async def generate_ai_chart_analysis(
         '出力JSONスキーマ: {'
         '"overall_trend": "総合トレンド判定（例：中長期上昇トレンド・短期押し目圏）", '
         '"trend_bias": "bullish|bearish|neutral", '
-        '"summary": "トレンド・出来高・RSI・MACDを統合した全体テクニカル総評（2〜3文）", '
-        '"timeframe_table": [{"tf": "2w|1m|3m|6m|1d|1w", "label": "表示名", "trend": "上昇|下降|レンジ", "signal": "主要シグナル（GC/DC/パターン等）", "note": "一言解説"}], '
+        '"summary": "トレンド・出来高/OBV/POC・ADX・RSI・MACDを統合した全体テクニカル総評（2〜3文）", '
+        '"timeframe_table": [{"tf": "2w|1m|3m|6m|1y|3y", "label": "表示名", "trend": "上昇|下降|レンジ", "signal": "主要シグナル（GC/DC/ADX/パターン等）", "note": "一言解説"}], '
         '"price_forecasts": ['
-        '  {"horizon": "1d", "label": "翌日 (1営業日)", "direction": "up|down|flat", "confidence": "高|中|低", "target_price": 数値, "range_low": 数値, "range_high": 数値, "reason": "トレンド・出来高・RSI・MACDからの根拠(1文)"},'
+        '  {"horizon": "1d", "label": "翌日 (1営業日)", "direction": "up|down|flat", "confidence": "高|中|低", "target_price": 数値, "range_low": 数値, "range_high": 数値, "reason": "トレンド・出来高/POC・RSI・MACD・ADXからの根拠(1文)"},'
         '  {"horizon": "3d", "label": "3日後", "direction": "up|down|flat", "confidence": "高|中|低", "target_price": 数値, "range_low": 数値, "range_high": 数値, "reason": "根拠"},'
         '  {"horizon": "5d", "label": "5日後 (SMA5)", "direction": "up|down|flat", "confidence": "高|中|低", "target_price": 数値, "range_low": 数値, "range_high": 数値, "reason": "根拠"},'
         '  {"horizon": "25d", "label": "25日後 (SMA25)", "direction": "up|down|flat", "confidence": "高|中|低", "target_price": 数値, "range_low": 数値, "range_high": 数値, "reason": "根拠"},'
         '  {"horizon": "75d", "label": "75日後 (SMA75)", "direction": "up|down|flat", "confidence": "高|中|低", "target_price": 数値, "range_low": 数値, "range_high": 数値, "reason": "根拠"},'
         '  {"horizon": "200d", "label": "200日後 (SMA200)", "direction": "up|down|flat", "confidence": "高|中|低", "target_price": 数値, "range_low": 数値, "range_high": 数値, "reason": "根拠"}'
         '], '
-        '"key_patterns": ["検知された重要ローソク足/チャートパターン解説1", "解説2"], '
+        '"key_patterns": ["検知された重要ローソク足/チャートパターン・POC/ADX所見1", "解説2"], '
         '"ai_lines": [{"type": "support|resistance|neckline|trendline", "label": "短いライン名(例: AIサポート 2,450)", "price_start": 数値, "price_end": 数値, "reason": "このラインを引いた根拠"}], '
         '"watch_levels": {"breakout_up": "上抜け注目水準", "support_hold": "下値支持・押し目水準", "invalidation": "トレンド崩れ警戒水準"}'
         '}'

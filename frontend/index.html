@@ -101,6 +101,9 @@
         <button class="icon-btn" id="theme-toggle-btn" type="button" title="ライト／ナイトテーマ切替" aria-label="テーマ切替">
           <span id="theme-icon">☾</span>
         </button>
+        <button class="btn-outline ai-cost-pill" id="topbar-ai-cost-btn" type="button" title="Gemini AI機能の設定・利用費用を確認">
+          ✨ AI費用 <strong id="topbar-ai-cost-val" class="mono">¥0.0</strong>
+        </button>
         <button class="btn-outline" id="open-settings-btn" type="button">
           <span aria-hidden="true">⚙</span> 詳細設定
         </button>
@@ -220,9 +223,12 @@
             <p class="section-sub">お気に入り（★）・ファネル段階・株の種類（グロース/プライム等）・業種分類・価格帯で絞り込み、前回チェック時との変化確認や一括スキャンができます。</p>
           </div>
           <div class="panel-actions">
+            <button id="run-ai-portfolio-btn" class="btn-outline btn-ai-accent" type="button">✨ AIポートフォリオ総評</button>
             <button id="run-batch-scan-btn" class="btn-primary" type="button">絞り込み銘柄を一括スキャン</button>
           </div>
         </div>
+
+        <div id="ai-portfolio-result" class="ai-result-box hidden"></div>
 
         <!-- Funnel Stage & Favorite Quick Tabs -->
         <div class="funnel-tabs-row" id="funnel-stage-tabs">
@@ -328,6 +334,7 @@
         <button class="modal-tab" data-stab="valuation" type="button">割安基準・買値モデル</button>
         <button class="modal-tab" data-stab="seasonality" type="button">3年周期性ルール</button>
         <button class="modal-tab" data-stab="apis" type="button">外部API連携</button>
+        <button class="modal-tab" data-stab="ai" type="button">✨ AI設定・費用</button>
       </div>
 
       <div class="modal-body">
@@ -543,6 +550,67 @@
               </div>
               <div class="api-test-msg" id="test-msg-gemini"></div>
             </div>
+          </div>
+        </div>
+
+        <!-- Tab 5: Gemini AI Feature Toggles & Cost Dashboard -->
+        <div class="stab-pane hidden" id="stab-ai">
+          <div class="form-group">
+            <label class="form-label">Gemini AI 機能の有効／無効コントロール</label>
+            <p class="api-desc" style="margin-bottom:10px;">コスト管理や用途に合わせて、AI機能全体および①〜④の各機能を個別にオン／オフできます（オフにした機能は画面のボタンも非表示になりAPI実行も遮断されます）。</p>
+
+            <div class="ai-toggle-card master-toggle">
+              <label class="check-row" style="font-weight:700;">
+                <input type="checkbox" id="set-ai-enabled" checked />
+                <span>✨ Gemini AI 機能を有効にする（マスタースイッチ）</span>
+              </label>
+            </div>
+
+            <div class="ai-feature-toggles-grid">
+              <label class="check-row ai-toggle-item">
+                <input type="checkbox" id="set-ai-f1" checked />
+                <span><strong>① AI 四季報風コメント＆変化点生成</strong><small>通信簿から2〜3行サマリー・買いシナリオ・撤退リスクを生成</small></span>
+              </label>
+              <label class="check-row ai-toggle-item">
+                <input type="checkbox" id="set-ai-f2" checked />
+                <span><strong>② AI ニュース・適時開示 深掘り＆ノイズ除去</strong><small>本物の株価材料とノイズを自動仕分けして要点化</small></span>
+              </label>
+              <label class="check-row ai-toggle-item">
+                <input type="checkbox" id="set-ai-f3" checked />
+                <span><strong>③ AI 厳選銘柄・お気に入りポートフォリオ総評</strong><small>業種・グロース偏り診断＆今月の注目変化点トップ3</small></span>
+              </label>
+              <label class="check-row ai-toggle-item">
+                <input type="checkbox" id="set-ai-f4" checked />
+                <span><strong>④ AI 決算短信・IR資料（テキスト/PDF）要約</strong><small>30秒要点整理＆付箋メモへワンクリック転記</small></span>
+              </label>
+            </div>
+
+            <div class="field-grid-2" style="margin-top:12px;">
+              <div class="field-box">
+                <label for="set-ai-model">使用モデル（コスト／精度バランス）</label>
+                <select id="set-ai-model" class="select-compact" style="width:100%;height:36px;">
+                  <option value="gemini-2.5-flash">gemini-2.5-flash（推奨・入力$0.30 / 出力$2.50 per 1M）</option>
+                  <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite（最安・入力$0.10 / 出力$0.40 per 1M）</option>
+                  <option value="gemini-2.5-pro">gemini-2.5-pro（高精度・入力$1.25 / 出力$10.00 per 1M）</option>
+                </select>
+              </div>
+              <div class="field-box">
+                <label for="set-ai-usdjpy">円換算レート目安（USD/JPY）</label>
+                <input type="number" id="set-ai-usdjpy" step="1" min="80" max="300" value="155" />
+              </div>
+            </div>
+          </div>
+
+          <div class="form-group" style="margin-top:18px;border-top:1px solid var(--border);padding-top:14px;">
+            <div class="label-row">
+              <label class="form-label">💰 株式通信簿 AI 利用量・推定費用ダッシュボード</label>
+              <div style="display:flex;gap:8px;">
+                <button id="btn-refresh-ai-usage" class="btn-mini" type="button">↻ 更新</button>
+                <button id="btn-reset-ai-usage" class="btn-mini" type="button" style="color:var(--accent-vermilion);">履歴リセット</button>
+              </div>
+            </div>
+            <p class="api-desc" style="margin-bottom:10px;">Gemini API 応答の正確なトークン数から有料枠単価ベースで自動計算しています（Google AI Studio 無料枠内での利用時は実際の請求額は ¥0 です）。</p>
+            <div id="ai-usage-dashboard"></div>
           </div>
         </div>
       </div>

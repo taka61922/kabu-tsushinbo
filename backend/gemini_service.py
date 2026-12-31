@@ -1,0 +1,306 @@
+"""Google Gemini API integration (pure httpx) for Kabu Tsushinbo AI features + token/cost tracking."""
+from __future__ import annotations
+
+import base64
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import httpx
+
+from .config import DATA_DIR
+
+AI_USAGE_PATH = DATA_DIR / "ai_usage.json"
+
+# Official Gemini API paid-tier pricing per 1,000,000 tokens (USD)
+# (Note: Google AI Studio Free Tier is $0 within free quota; we show paid-tier equivalent for cost visibility.)
+GEMINI_PRICING_USD_PER_1M: Dict[str, Tuple[float, float]] = {
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+    "gemini-2.5-pro": (1.25, 10.00),
+    "gemini-2.0-flash": (0.10, 0.40),
+}
+
+FEATURE_LABELS: Dict[str, str] = {
+    "shikiho_comment": "① AI四季報風コメント",
+    "news_digest": "② AIニュース深掘り",
+    "portfolio_review": "③ AIポートフォリオ総評",
+    "ir_summary": "④ AI決算短信・IR要約",
+}
+
+
+def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
+    in_rate, out_rate = GEMINI_PRICING_USD_PER_1M.get(model, (0.30, 2.50))
+    cost = (max(0, input_tokens) * in_rate + max(0, output_tokens) * out_rate) / 1_000_000.0
+    return round(cost, 6)
+
+
+def empty_usage_record() -> Dict[str, Any]:
+    return {
+        "total_calls": 0,
+        "total_input_tokens": 0,
+        "total_output_tokens": 0,
+        "total_cost_usd": 0.0,
+        "monthly": {},
+        "by_feature": {},
+        "recent_logs": [],
+    }
+
+
+def merge_usage_record(
+    current: Dict[str, Any],
+    *,
+    feature: str,
+    symbol: str,
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    cost_usd: float,
+) -> Dict[str, Any]:
+    rec = empty_usage_record()
+    if isinstance(current, dict):
+        rec["total_calls"] = int(current.get("total_calls") or 0)
+        rec["total_input_tokens"] = int(current.get("total_input_tokens") or 0)
+        rec["total_output_tokens"] = int(current.get("total_output_tokens") or 0)
+        rec["total_cost_usd"] = float(current.get("total_cost_usd") or 0.0)
+        rec["monthly"] = dict(current.get("monthly") or {})
+        rec["by_feature"] = dict(current.get("by_feature") or {})
+        rec["recent_logs"] = list(current.get("recent_logs") or [])
+
+    now_dt = datetime.now(timezone.utc).astimezone()
+    ym = now_dt.strftime("%Y-%m")
+    ts = now_dt.strftime("%Y-%m-%d %H:%M")
+
+    rec["total_calls"] += 1
+    rec["total_input_tokens"] += input_tokens
+    rec["total_output_tokens"] += output_tokens
+    rec["total_cost_usd"] = round(rec["total_cost_usd"] + cost_usd, 6)
+
+    m_cur = dict(rec["monthly"].get(ym) or {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
+    m_cur["calls"] = int(m_cur.get("calls") or 0) + 1
+    m_cur["input_tokens"] = int(m_cur.get("input_tokens") or 0) + input_tokens
+    m_cur["output_tokens"] = int(m_cur.get("output_tokens") or 0) + output_tokens
+    m_cur["cost_usd"] = round(float(m_cur.get("cost_usd") or 0.0) + cost_usd, 6)
+    rec["monthly"][ym] = m_cur
+
+    f_cur = dict(rec["by_feature"].get(feature) or {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
+    f_cur["calls"] = int(f_cur.get("calls") or 0) + 1
+    f_cur["input_tokens"] = int(f_cur.get("input_tokens") or 0) + input_tokens
+    f_cur["output_tokens"] = int(f_cur.get("output_tokens") or 0) + output_tokens
+    f_cur["cost_usd"] = round(float(f_cur.get("cost_usd") or 0.0) + cost_usd, 6)
+    rec["by_feature"][feature] = f_cur
+
+    rec["recent_logs"].insert(
+        0,
+        {
+            "timestamp": ts,
+            "feature": feature,
+            "feature_label": FEATURE_LABELS.get(feature, feature),
+            "symbol": symbol,
+            "model": model,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cost_usd": cost_usd,
+        },
+    )
+    rec["recent_logs"] = rec["recent_logs"][:25]
+    return rec
+
+
+def load_local_ai_usage() -> Dict[str, Any]:
+    if AI_USAGE_PATH.exists():
+        try:
+            d = json.loads(AI_USAGE_PATH.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                return d
+        except Exception:
+            pass
+    return empty_usage_record()
+
+
+def save_local_ai_usage(usage: Dict[str, Any]) -> Dict[str, Any]:
+    AI_USAGE_PATH.write_text(json.dumps(usage, ensure_ascii=False, indent=2), encoding="utf-8")
+    return usage
+
+
+async def _call_gemini_json(
+    api_key: str,
+    model: str,
+    system_instruction: str,
+    parts: List[Dict[str, Any]],
+    temperature: float = 0.25,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Call Gemini generateContent expecting JSON output and return (parsed_json, call_usage)."""
+    key = (api_key or "").strip()
+    if not key:
+        raise ValueError("Gemini APIキーが未設定です。右上の「⚙ 詳細設定 → 外部API連携」から設定してください。")
+
+    model_name = (model or "gemini-2.5-flash").strip()
+    if model_name not in GEMINI_PRICING_USD_PER_1M:
+        model_name = "gemini-2.5-flash"
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+    payload = {
+        "systemInstruction": {"parts": [{"text": system_instruction}]},
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {
+            "temperature": temperature,
+            "responseMimeType": "application/json",
+            "maxOutputTokens": 2048,
+        },
+    }
+
+    async with httpx.AsyncClient(timeout=45.0) as client:
+        resp = await client.post(url, params={"key": key}, json=payload)
+
+    if resp.status_code != 200:
+        detail = ""
+        try:
+            err_json = resp.json()
+            detail = (err_json.get("error") or {}).get("message") or resp.text[:240]
+        except Exception:
+            detail = resp.text[:240]
+        raise ValueError(f"Gemini API エラー (HTTP {resp.status_code}): {detail}")
+
+    data = resp.json()
+    candidates = data.get("candidates") or []
+    if not candidates:
+        raise ValueError("Gemini API から応答テキストが返却されませんでした。")
+
+    text_out = ""
+    for part in (candidates[0].get("content") or {}).get("parts") or []:
+        if isinstance(part.get("text"), str):
+            text_out += part["text"]
+    text_out = text_out.strip()
+    if text_out.startswith("```"):
+        text_out = text_out.strip("`")
+        if text_out.lower().startswith("json"):
+            text_out = text_out[4:].strip()
+
+    try:
+        parsed = json.loads(text_out)
+    except Exception:
+        parsed = {"raw_text": text_out}
+
+    um = data.get("usageMetadata") or {}
+    in_tok = int(um.get("promptTokenCount") or 0)
+    cand_tok = int(um.get("candidatesTokenCount") or 0)
+    thought_tok = int(um.get("thoughtsTokenCount") or 0)
+    out_tok = cand_tok + thought_tok
+    cost_usd = estimate_cost_usd(model_name, in_tok, out_tok)
+
+    call_usage = {
+        "model": model_name,
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "total_tokens": in_tok + out_tok,
+        "cost_usd": cost_usd,
+    }
+    return parsed, call_usage
+
+
+async def generate_shikiho_comment(
+    api_key: str,
+    model: str,
+    report_context: Dict[str, Any],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Feature 1: AI Shikiho-style headline & turnaround/change-point commentary."""
+    sys_prompt = (
+        "あなたは会社四季報の熟練記者かつ証券アナリストです。"
+        "与えられた企業の財務・通信簿・変化点データと直近ニュースから、日本語で簡潔かつ鋭い分析をJSONで返してください。"
+        "投資助言（売買の断定・推奨）は避け、客観的なシナリオとリスクとして記述してください。"
+        '出力JSONスキーマ: {"headline_tags": ["【見出し1】", "【見出し2】"], "shikiho_comment": "四季報コメント風2〜3文", "bull_scenario": "上振れ・注目変化点シナリオ（2文）", "bear_risk": "崩れるリスク・撤退確認ポイント（2文）", "watch_trigger": "次回決算で確認すべき最重要KPI（1文）"}'
+    )
+    user_text = f"以下の銘柄データを分析してください:\n{json.dumps(report_context, ensure_ascii=False)}"
+    return await _call_gemini_json(api_key, model, sys_prompt, [{"text": user_text}])
+
+
+async def generate_news_digest(
+    api_key: str,
+    model: str,
+    symbol: str,
+    name: str,
+    news_items: List[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Feature 2: AI News & Disclosure deep-dive with noise filtering."""
+    sys_prompt = (
+        "あなたは株式ニュース・適時開示の編集デスクです。"
+        "与えられたニュース見出し一覧から、株価に本質的に影響する『本物の材料』と『ノイズ・重複』を仕分けし、日本語JSONで返してください。"
+        '出力JSONスキーマ: {"overall_tone": "全体のニュース温度感（2文）", "material_items": [{"title": "要約見出し", "impact": "positive|negative|neutral", "reason": "株価・業績への意味合い（1文）"}], "noise_filtered_count": 0, "key_theme": "今の主軸テーマ（短文）"}'
+    )
+    compact_news = [
+        {
+            "title": n.get("title"),
+            "source": n.get("source"),
+            "published_at": n.get("published_at"),
+            "category": n.get("category"),
+        }
+        for n in (news_items or [])[:18]
+    ]
+    user_text = f"銘柄: {name} ({symbol})\nニュース一覧:\n{json.dumps(compact_news, ensure_ascii=False)}"
+    return await _call_gemini_json(api_key, model, sys_prompt, [{"text": user_text}])
+
+
+async def generate_portfolio_review(
+    api_key: str,
+    model: str,
+    filter_label: str,
+    items: List[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Feature 3: AI Portfolio / Shortlist (厳選30銘柄) review."""
+    sys_prompt = (
+        "あなたは個人投資家のためのポートフォリオ観察コーチです。"
+        "与えられたお気に入り・厳選銘柄リストの業種・市場区分（プライム/グロース/米国等）・価格帯・スコア・メモを分析し、客観的な整理と次の観察アクションを日本語JSONで返してください。"
+        "売買の断定や個別銘柄の推奨は避け、分散バランスと観察優先度として表現してください。"
+        '出力JSONスキーマ: {"summary": "リスト全体の特徴と偏り診断（2〜3文）", "balance_warnings": ["偏りや注意点1", "注意点2"], "top_watch_picks": [{"symbol": "コード", "name": "銘柄名", "reason": "今月チェックすべき理由（1文）"}], "next_actions": ["次の絞り込みアクション1", "アクション2"]}'
+    )
+    compact = [
+        {
+            "symbol": x.get("symbol"),
+            "name": x.get("name"),
+            "stock_type": x.get("stock_type"),
+            "sector": x.get("sector"),
+            "stage": x.get("stage"),
+            "favorite": x.get("favorite"),
+            "price": x.get("price"),
+            "tags": x.get("tags"),
+            "memo": x.get("memo"),
+            "snapshot": x.get("last_snapshot"),
+        }
+        for x in (items or [])[:35]
+    ]
+    user_text = f"対象リスト: {filter_label}（{len(compact)}銘柄）\n銘柄データ:\n{json.dumps(compact, ensure_ascii=False)}"
+    return await _call_gemini_json(api_key, model, sys_prompt, [{"text": user_text}])
+
+
+async def generate_ir_summary(
+    api_key: str,
+    model: str,
+    symbol: str,
+    name: str,
+    text_content: str = "",
+    pdf_base64: str = "",
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Feature 4: AI Earnings Release / IR Document (Text or PDF) summarizer + sticky-note generator."""
+    sys_prompt = (
+        "あなたは日本株・米国株の決算短信・IR資料を30秒で要点を抜き出すリサーチアシスタントです。"
+        "与えられた決算短信・IRテキスト（またはPDF）を読み取り、投資判断の材料となる事実を日本語JSONで構造化してください。"
+        '出力JSONスキーマ: {"headline": "一言サマリー", "earnings_drivers": ["売上・利益の変動要因1", "要因2"], "guidance_stance": "会社計画の強気度・進捗評価（1〜2文）", "next_quarter_focus": "次四半期の注目ポイント（1〜2文）", "suggested_memo": "付箋メモ用の簡潔な1行（80文字以内）", "suggested_tags": ["タグ1", "タグ2", "タグ3"]}'
+    )
+    parts: List[Dict[str, Any]] = []
+    if pdf_base64:
+        clean_b64 = pdf_base64.split(",")[-1].strip()
+        # Validate base64 and cap at ~6MB decoded
+        raw = base64.b64decode(clean_b64)
+        if len(raw) > 6 * 1024 * 1024:
+            raise ValueError("PDFサイズは6MB以内にしてください。")
+        parts.append({"inlineData": {"mimeType": "application/pdf", "data": clean_b64}})
+        parts.append({"text": f"銘柄: {name} ({symbol}) の添付IR資料/決算短信を要約してください。"})
+    else:
+        txt = (text_content or "").strip()
+        if len(txt) < 20:
+            raise ValueError("要約する決算短信・IRテキストを20文字以上入力するか、PDFを選択してください。")
+        parts.append({"text": f"銘柄: {name} ({symbol})\n以下の決算短信・IRテキストを要約してください:\n\n{txt[:28000]}"})
+
+    return await _call_gemini_json(api_key, model, sys_prompt, parts)

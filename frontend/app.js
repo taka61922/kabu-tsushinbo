@@ -872,6 +872,50 @@
         </div>
       </section>
 
+      ${(() => {
+        const ai = getAiConfig();
+        const showF1 = ai.enabled && ai.enable_shikiho_comment;
+        const showF2 = ai.enabled && ai.enable_news_digest;
+        const showF4 = ai.enabled && ai.enable_ir_summary;
+        if (!showF1 && !showF2 && !showF4) return "";
+        return `
+          <!-- A3. Gemini AI Analysis Panel -->
+          <section class="panel-card ai-panel-card" id="section-ai-panel">
+            <div class="panel-head-row" style="margin-bottom:10px;">
+              <div>
+                <span class="section-kicker">GEMINI AI ANALYST · ${escHtml(ai.model)}</span>
+                <h2 class="section-title" style="font-size:1.05rem;">✨ Gemini AI 定性分析（四季報コメント・ニュース深掘り・IR要約）</h2>
+                <p class="section-sub">${ai.key_set ? "ボタンを押した時だけ実行されます（実行ごとにトークン数と推定費用を自動記録）。" : "※「⚙ 詳細設定 → 外部API連携」で Gemini APIキーを設定すると利用できます。"}</p>
+              </div>
+              <div class="panel-actions" style="flex-wrap:wrap;">
+                ${showF1 ? `<button id="btn-ai-shikiho" class="btn-outline btn-ai-accent" type="button">✨ ① AI四季報風コメント</button>` : ""}
+                ${showF2 ? `<button id="btn-ai-news" class="btn-outline btn-ai-accent" type="button">📰 ② AIニュース深掘り</button>` : ""}
+                ${showF4 ? `<button id="btn-ai-ir-toggle" class="btn-outline btn-ai-accent" type="button">📄 ④ 決算短信・IR要約</button>` : ""}
+              </div>
+            </div>
+
+            ${showF4 ? `
+              <div id="ai-ir-input-box" class="ai-ir-box hidden">
+                <div class="field-box" style="margin-bottom:8px;">
+                  <label for="ai-ir-textarea">決算短信・IR資料のテキスト貼り付け（または下のPDFを選択）</label>
+                  <textarea id="ai-ir-textarea" rows="4" class="ai-textarea" placeholder="決算短信の経営成績・業績予想・IR説明テキストを貼り付けてください..."></textarea>
+                </div>
+                <div class="ai-ir-controls">
+                  <label class="btn-mini" style="cursor:pointer;">
+                    📎 PDFファイルを選択（6MB以内）
+                    <input type="file" id="ai-ir-pdf-file" accept=".pdf,application/pdf" style="display:none;" />
+                  </label>
+                  <span id="ai-ir-pdf-name" style="font-size:0.78rem;color:var(--ink-muted);">PDF未選択</span>
+                  <button id="btn-ai-ir-run" class="btn-primary" type="button" style="margin-left:auto;">✨ IR資料をAI要約</button>
+                </div>
+              </div>
+            ` : ""}
+
+            <div id="ai-report-result" class="ai-result-box hidden"></div>
+          </section>
+        `;
+      })()}
+
       <!-- B. Buy Verdict & Target Buy Price -->
       <section class="panel-card" id="section-valuation">
         <div class="panel-head-row">
@@ -1257,6 +1301,16 @@
     $("btn-refresh-report")?.addEventListener("click", () => loadStockReport(r.symbol, true));
     $("btn-print-report")?.addEventListener("click", () => window.print());
     $("btn-export-md")?.addEventListener("click", () => exportReportMarkdown(r));
+    $("btn-ai-shikiho")?.addEventListener("click", () => runAiShikiho(r));
+    $("btn-ai-news")?.addEventListener("click", () => runAiNewsDigest(r));
+    $("btn-ai-ir-toggle")?.addEventListener("click", () => {
+      $("ai-ir-input-box")?.classList.toggle("hidden");
+    });
+    $("ai-ir-pdf-file")?.addEventListener("change", (e) => {
+      const f = e.target.files?.[0];
+      if ($("ai-ir-pdf-name")) $("ai-ir-pdf-name").textContent = f ? `${f.name} (${(f.size / 1024).toFixed(0)} KB)` : "PDF未選択";
+    });
+    $("btn-ai-ir-run")?.addEventListener("click", () => runAiIrSummary(r));
     document.querySelectorAll("[data-scroll-pillar]").forEach((el) => {
       el.addEventListener("click", () => {
         document.getElementById(`pillar-${el.dataset.scrollPillar}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1936,6 +1990,7 @@
       state.presets = data.presets || [];
       $("quick-preset-select").value = state.settings.preset || "balanced";
       populateSettingsModal();
+      loadAiUsage();
     } catch (_) {}
   }
 
@@ -2039,6 +2094,17 @@
     setBadge("badge-finnhub", flags.finnhub_api_key_set);
     setBadge("badge-alpha", flags.alpha_vantage_api_key_set);
     setBadge("badge-gemini", flags.gemini_api_key_set);
+
+    // AI feature toggles & model
+    const ai = s.ai_features || {};
+    if ($("set-ai-enabled")) $("set-ai-enabled").checked = ai.enabled !== false;
+    if ($("set-ai-f1")) $("set-ai-f1").checked = ai.enable_shikiho_comment !== false;
+    if ($("set-ai-f2")) $("set-ai-f2").checked = ai.enable_news_digest !== false;
+    if ($("set-ai-f3")) $("set-ai-f3").checked = ai.enable_portfolio_review !== false;
+    if ($("set-ai-f4")) $("set-ai-f4").checked = ai.enable_ir_summary !== false;
+    if ($("set-ai-model")) $("set-ai-model").value = ai.model || "gemini-2.5-flash";
+    if ($("set-ai-usdjpy")) $("set-ai-usdjpy").value = ai.usd_jpy_rate ?? 155;
+    syncAiUiVisibility();
   }
 
   function updateWeightLabels() {
@@ -2103,18 +2169,365 @@
         alpha_vantage_api_key: $("set-av-key").value.trim(),
         gemini_api_key: $("set-gemini-key") ? $("set-gemini-key").value.trim() : "",
       },
+      ai_features: {
+        enabled: $("set-ai-enabled") ? $("set-ai-enabled").checked : true,
+        model: $("set-ai-model") ? $("set-ai-model").value : "gemini-2.5-flash",
+        enable_shikiho_comment: $("set-ai-f1") ? $("set-ai-f1").checked : true,
+        enable_news_digest: $("set-ai-f2") ? $("set-ai-f2").checked : true,
+        enable_portfolio_review: $("set-ai-f3") ? $("set-ai-f3").checked : true,
+        enable_ir_summary: $("set-ai-f4") ? $("set-ai-f4").checked : true,
+        usd_jpy_rate: $("set-ai-usdjpy") ? Number($("set-ai-usdjpy").value || 155) : 155,
+      },
     };
     try {
       const res = await apiJson("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
       state.settings = res.settings;
       $("quick-preset-select").value = state.settings.preset || "balanced";
       $("settings-modal").classList.add("hidden");
+      syncAiUiVisibility();
+      loadAiUsage();
       showStatus("詳細設定を保存しました。最新設定で通信簿を再計算します。");
       if (state.currentReport) {
         loadStockReport(state.currentReport.symbol, false);
       }
     } catch (err) {
       showStatus(err.message, "error");
+    }
+  }
+
+  /* ---------------- Gemini AI Features (1-4) & Cost Tracker ---------------- */
+
+  function getAiConfig() {
+    const ai = state.settings?.ai_features || {};
+    const flags = state.settings?.data_source_status || {};
+    return {
+      enabled: ai.enabled !== false,
+      model: ai.model || "gemini-2.5-flash",
+      enable_shikiho_comment: ai.enable_shikiho_comment !== false,
+      enable_news_digest: ai.enable_news_digest !== false,
+      enable_portfolio_review: ai.enable_portfolio_review !== false,
+      enable_ir_summary: ai.enable_ir_summary !== false,
+      usd_jpy_rate: Number(ai.usd_jpy_rate || 155),
+      key_set: Boolean(flags.gemini_api_key_set),
+    };
+  }
+
+  function syncAiUiVisibility() {
+    const ai = getAiConfig();
+    const portBtn = $("run-ai-portfolio-btn");
+    if (portBtn) {
+      portBtn.classList.toggle("hidden", !(ai.enabled && ai.enable_portfolio_review));
+    }
+    const topCost = $("topbar-ai-cost-btn");
+    if (topCost) {
+      topCost.classList.toggle("hidden", !ai.enabled);
+    }
+  }
+
+  function fmtJpyCost(usd, rate = 155) {
+    const jpy = Number(usd || 0) * Number(rate || 155);
+    if (jpy === 0) return "¥0.0";
+    if (jpy < 1) return `¥${jpy.toFixed(2)}`;
+    return `¥${jpy.toFixed(1)}`;
+  }
+
+  async function loadAiUsage() {
+    try {
+      const data = await apiJson("/api/ai/usage");
+      const rate = Number(data.usd_jpy_rate || 155);
+      const mUsage = data.current_month_usage || {};
+      if ($("topbar-ai-cost-val")) {
+        $("topbar-ai-cost-val").textContent = fmtJpyCost(mUsage.cost_usd || 0, rate);
+      }
+      renderAiUsageDashboard(data);
+    } catch (_) {}
+  }
+
+  function renderAiUsageDashboard(data) {
+    const box = $("ai-usage-dashboard");
+    if (!box || !data) return;
+    const u = data.usage || {};
+    const m = data.current_month_usage || {};
+    const rate = Number(data.usd_jpy_rate || 155);
+    const labels = data.feature_labels || {};
+    const byFeat = u.by_feature || {};
+    const logs = u.recent_logs || [];
+
+    box.innerHTML = `
+      <div class="ai-kpi-grid">
+        <div class="ai-kpi-card">
+          <span class="ai-kpi-label">今月 (${escHtml(data.current_month || "")}) の推定費用</span>
+          <strong class="ai-kpi-val">${fmtJpyCost(m.cost_usd || 0, rate)}</strong>
+          <small class="mono">$${Number(m.cost_usd || 0).toFixed(4)} · ${m.calls || 0}回</small>
+        </div>
+        <div class="ai-kpi-card">
+          <span class="ai-kpi-label">今月のトークン数</span>
+          <strong class="ai-kpi-val">${Number((m.input_tokens || 0) + (m.output_tokens || 0)).toLocaleString("ja-JP")}</strong>
+          <small class="mono">入力 ${Number(m.input_tokens || 0).toLocaleString("ja-JP")} / 出力 ${Number(m.output_tokens || 0).toLocaleString("ja-JP")}</small>
+        </div>
+        <div class="ai-kpi-card">
+          <span class="ai-kpi-label">累計推定費用</span>
+          <strong class="ai-kpi-val">${fmtJpyCost(u.total_cost_usd || 0, rate)}</strong>
+          <small class="mono">$${Number(u.total_cost_usd || 0).toFixed(4)} · 計${u.total_calls || 0}回</small>
+        </div>
+      </div>
+
+      ${
+        Object.keys(byFeat).length
+          ? `<div style="margin-top:12px;">
+              <div style="font-size:0.78rem;font-weight:700;color:var(--ink-muted);margin-bottom:4px;">機能別の利用内訳</div>
+              <table class="data-table" style="font-size:0.8rem;">
+                <thead><tr><th>機能</th><th class="num">回数</th><th class="num">入力Tok</th><th class="num">出力Tok</th><th class="num">推定費用</th></tr></thead>
+                <tbody>
+                  ${Object.entries(byFeat)
+                    .map(
+                      ([k, v]) => `
+                    <tr>
+                      <td>${escHtml(labels[k] || k)}</td>
+                      <td class="num mono">${v.calls || 0}</td>
+                      <td class="num mono">${Number(v.input_tokens || 0).toLocaleString("ja-JP")}</td>
+                      <td class="num mono">${Number(v.output_tokens || 0).toLocaleString("ja-JP")}</td>
+                      <td class="num mono"><strong>${fmtJpyCost(v.cost_usd || 0, rate)}</strong></td>
+                    </tr>
+                  `
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>`
+          : `<p style="font-size:0.8rem;color:var(--ink-muted);margin-top:8px;">まだAI分析の実行履歴はありません。</p>`
+      }
+
+      ${
+        logs.length
+          ? `<div style="margin-top:12px;max-height:180px;overflow-y:auto;">
+              <div style="font-size:0.78rem;font-weight:700;color:var(--ink-muted);margin-bottom:4px;">直近の実行ログ（最大25件）</div>
+              <table class="data-table" style="font-size:0.76rem;">
+                <thead><tr><th>日時</th><th>機能</th><th>対象</th><th>モデル</th><th class="num">推定費用</th></tr></thead>
+                <tbody>
+                  ${logs
+                    .map(
+                      (l) => `
+                    <tr>
+                      <td class="mono">${escHtml(l.timestamp)}</td>
+                      <td>${escHtml(l.feature_label || l.feature)}</td>
+                      <td class="mono">${escHtml(l.symbol)}</td>
+                      <td class="mono">${escHtml(l.model)}</td>
+                      <td class="num mono">${fmtJpyCost(l.cost_usd || 0, rate)}</td>
+                    </tr>
+                  `
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>`
+          : ""
+      }
+    `;
+  }
+
+  function renderAiCostFoot(callUsage) {
+    if (!callUsage) return "";
+    return `<div class="ai-call-cost-foot mono">モデル: ${escHtml(callUsage.model)} · 入力 ${Number(callUsage.input_tokens || 0).toLocaleString("ja-JP")} / 出力 ${Number(callUsage.output_tokens || 0).toLocaleString("ja-JP")} tokens · 今回推定費用: <strong>約¥${Number(callUsage.cost_jpy || 0).toFixed(2)}</strong> ($${Number(callUsage.cost_usd || 0).toFixed(5)})</div>`;
+  }
+
+  async function runAiShikiho(r) {
+    const out = $("ai-report-result");
+    if (!out) return;
+    out.classList.remove("hidden");
+    out.innerHTML = `<div class="ai-loading">✨ Gemini AI が四季報風コメント＆変化点シナリオを作成中...</div>`;
+    try {
+      const ctx = {
+        symbol: r.symbol,
+        name: r.name,
+        stock_type: r.stock_type,
+        sector: r.sector,
+        current_price: r.current_price,
+        currency: r.currency,
+        market_cap: r.market_cap_formatted,
+        overall_grade: r.overall_grade,
+        overall_score: r.overall_score,
+        pillars: (r.pillars || []).map((p) => ({ title: p.title, grade: p.grade, score: p.score, summary: p.summary })),
+        valuation: {
+          verdict: r.valuation?.verdict_label,
+          fair_value: r.valuation?.fair_value,
+          target_buy_price: r.valuation?.target_buy_price,
+        },
+        turnaround: r.turnaround_analysis,
+        shikiho_sheet: r.shikiho_sheet,
+        recent_news: (r.news_disclosures || []).slice(0, 6).map((n) => n.title),
+      };
+      const res = await apiJson("/api/ai/shikiho-comment", {
+        method: "POST",
+        body: JSON.stringify({ symbol: r.symbol, report_context: ctx }),
+      });
+      const d = res.result || {};
+      const tags = Array.isArray(d.headline_tags) ? d.headline_tags : [];
+      out.innerHTML = `
+        <div class="ai-res-head">
+          <strong>✨ ① AI 四季報風コメント＆変化点シナリオ</strong>
+          <div>${tags.map((t) => `<span class="ai-shikiho-tag">${escHtml(t)}</span>`).join("")}</div>
+        </div>
+        <p class="ai-main-text">${escHtml(d.shikiho_comment || d.raw_text || "")}</p>
+        <div class="ai-two-col">
+          <div class="ai-sub-box good"><strong>▲ 注目変化点・上振れシナリオ</strong><p>${escHtml(d.bull_scenario || "—")}</p></div>
+          <div class="ai-sub-box risk"><strong>▼ 崩れるリスク・撤退確認ライン</strong><p>${escHtml(d.bear_risk || "—")}</p></div>
+        </div>
+        ${d.watch_trigger ? `<div class="ai-trigger-line">🎯 <strong>次回決算の最重要KPI:</strong> ${escHtml(d.watch_trigger)}</div>` : ""}
+        ${renderAiCostFoot(res.call_usage)}
+      `;
+      loadAiUsage();
+    } catch (err) {
+      out.innerHTML = `<div class="api-test-msg err">${escHtml(err.message)}</div>`;
+    }
+  }
+
+  async function runAiNewsDigest(r) {
+    const out = $("ai-report-result");
+    if (!out) return;
+    out.classList.remove("hidden");
+    out.innerHTML = `<div class="ai-loading">📰 Gemini AI がニュース・開示を仕分け＆ノイズ除去中...</div>`;
+    try {
+      const res = await apiJson("/api/ai/news-digest", {
+        method: "POST",
+        body: JSON.stringify({ symbol: r.symbol, name: r.name, news: r.news_disclosures || [] }),
+      });
+      const d = res.result || {};
+      const items = Array.isArray(d.material_items) ? d.material_items : [];
+      out.innerHTML = `
+        <div class="ai-res-head">
+          <strong>📰 ② AI ニュース・開示 深掘り＆ノイズ除去</strong>
+          <span class="cat-pill">ノイズ除外: ${d.noise_filtered_count ?? 0}件${d.key_theme ? ` · 主軸: ${escHtml(d.key_theme)}` : ""}</span>
+        </div>
+        <p class="ai-main-text">${escHtml(d.overall_tone || d.raw_text || "")}</p>
+        <div class="ai-material-list">
+          ${items
+            .map(
+              (m) => `
+            <div class="ai-mat-item sent-${escHtml(m.impact || "neutral")}">
+              <span class="sent-pill sent-${escHtml(m.impact || "neutral")}">${m.impact === "positive" ? "好材料" : m.impact === "negative" ? "懸念" : "中立"}</span>
+              <div><strong>${escHtml(m.title)}</strong><div style="font-size:0.8rem;color:var(--ink-secondary);">${escHtml(m.reason)}</div></div>
+            </div>
+          `
+            )
+            .join("")}
+        </div>
+        ${renderAiCostFoot(res.call_usage)}
+      `;
+      loadAiUsage();
+    } catch (err) {
+      out.innerHTML = `<div class="api-test-msg err">${escHtml(err.message)}</div>`;
+    }
+  }
+
+  async function runAiPortfolioReview() {
+    const out = $("ai-portfolio-result");
+    if (!out) return;
+    const filtered = getFilteredWatchlist();
+    const targets = filtered.length ? filtered : state.watchlist;
+    if (!targets.length) {
+      showStatus("総評対象の銘柄を登録してください。", "error");
+      return;
+    }
+    const label = `${STAGE_META[state.favFilters.stage]?.label || (state.favFilters.stage === "FAV" ? "★お気に入り" : "全登録銘柄")} / ${state.favFilters.stockType} / ${state.favFilters.sector}`;
+    out.classList.remove("hidden");
+    out.innerHTML = `<div class="ai-loading">✨ Gemini AI が ${targets.length}銘柄のポートフォリオ構成と変化点を総評中...</div>`;
+    try {
+      const res = await apiJson("/api/ai/portfolio-review", {
+        method: "POST",
+        body: JSON.stringify({ filter_label: label, items: targets }),
+      });
+      const d = res.result || {};
+      const warns = Array.isArray(d.balance_warnings) ? d.balance_warnings : [];
+      const picks = Array.isArray(d.top_watch_picks) ? d.top_watch_picks : [];
+      const acts = Array.isArray(d.next_actions) ? d.next_actions : [];
+      out.innerHTML = `
+        <div class="ai-res-head">
+          <strong>✨ ③ AI ポートフォリオ総評（${targets.length}銘柄）</strong>
+          <button class="btn-mini" id="close-ai-port-btn" type="button">✕ 閉じる</button>
+        </div>
+        <p class="ai-main-text">${escHtml(d.summary || d.raw_text || "")}</p>
+        <div class="ai-two-col">
+          <div class="ai-sub-box good">
+            <strong>🔥 今月重点チェックの変化点トップ3</strong>
+            <ul style="margin:6px 0 0 16px;font-size:0.82rem;">
+              ${picks.map((p) => `<li><button class="wl-chip-open fav-name-link" data-ai-open="${escHtml(p.symbol)}" type="button"><strong>${escHtml(p.name || p.symbol)}</strong> (${escHtml(p.symbol)})</button>: ${escHtml(p.reason)}</li>`).join("")}
+            </ul>
+          </div>
+          <div class="ai-sub-box risk">
+            <strong>⚖ バランス偏り診断 ＆ 次アクション</strong>
+            <ul style="margin:6px 0 0 16px;font-size:0.82rem;">
+              ${warns.map((w) => `<li>⚠ ${escHtml(w)}</li>`).join("")}
+              ${acts.map((a) => `<li>→ ${escHtml(a)}</li>`).join("")}
+            </ul>
+          </div>
+        </div>
+        ${renderAiCostFoot(res.call_usage)}
+      `;
+      $("close-ai-port-btn")?.addEventListener("click", () => out.classList.add("hidden"));
+      out.querySelectorAll("[data-ai-open]").forEach((btn) => {
+        btn.addEventListener("click", () => loadStockReport(btn.dataset.aiOpen));
+      });
+      loadAiUsage();
+    } catch (err) {
+      out.innerHTML = `<div class="api-test-msg err">${escHtml(err.message)}</div>`;
+    }
+  }
+
+  async function runAiIrSummary(r) {
+    const out = $("ai-report-result");
+    if (!out) return;
+    const textContent = ($("ai-ir-textarea")?.value || "").trim();
+    const pdfFile = $("ai-ir-pdf-file")?.files?.[0] || null;
+    let pdfBase64 = "";
+    if (pdfFile) {
+      if (pdfFile.size > 6 * 1024 * 1024) {
+        showStatus("PDFファイルは6MB以内にしてください。", "error");
+        return;
+      }
+      pdfBase64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("PDF読込に失敗しました"));
+        reader.readAsDataURL(pdfFile);
+      });
+    }
+    if (!pdfBase64 && textContent.length < 20) {
+      showStatus("決算短信・IRテキストを20文字以上貼り付けるか、PDFを選択してください。", "error");
+      return;
+    }
+    out.classList.remove("hidden");
+    out.innerHTML = `<div class="ai-loading">📄 Gemini AI が決算短信・IR資料を要点整理中...</div>`;
+    try {
+      const res = await apiJson("/api/ai/ir-summary", {
+        method: "POST",
+        body: JSON.stringify({ symbol: r.symbol, name: r.name, text_content: textContent, pdf_base64: pdfBase64 }),
+      });
+      const d = res.result || {};
+      const drivers = Array.isArray(d.earnings_drivers) ? d.earnings_drivers : [];
+      const sugTags = Array.isArray(d.suggested_tags) ? d.suggested_tags : [];
+      out.innerHTML = `
+        <div class="ai-res-head">
+          <strong>📄 ④ AI 決算短信・IR資料 要約</strong>
+          ${d.suggested_memo ? `<button id="btn-apply-ir-memo" class="btn-mini btn-save-snap" type="button">💾 付箋メモ＆タグへ転記</button>` : ""}
+        </div>
+        <p class="ai-main-text"><strong>${escHtml(d.headline || d.raw_text || "")}</strong></p>
+        ${drivers.length ? `<ul style="margin:6px 0 8px 18px;font-size:0.84rem;">${drivers.map((x) => `<li>${escHtml(x)}</li>`).join("")}</ul>` : ""}
+        <div class="ai-two-col">
+          <div class="ai-sub-box good"><strong>📈 会社計画の強気度・進捗</strong><p>${escHtml(d.guidance_stance || "—")}</p></div>
+          <div class="ai-sub-box"><strong>🔍 次四半期の注目点</strong><p>${escHtml(d.next_quarter_focus || "—")}</p></div>
+        </div>
+        ${d.suggested_memo ? `<div class="ai-trigger-line">📝 <strong>付箋メモ案:</strong> ${escHtml(d.suggested_memo)} ${sugTags.map((t) => `<span class="fav-tag-pill">#${escHtml(t)}</span>`).join(" ")}</div>` : ""}
+        ${renderAiCostFoot(res.call_usage)}
+      `;
+      $("btn-apply-ir-memo")?.addEventListener("click", () => {
+        if ($("report-memo-input")) $("report-memo-input").value = d.suggested_memo || "";
+        if ($("report-tags-input") && sugTags.length) $("report-tags-input").value = sugTags.join(", ");
+        saveReportMemoAndSnapshot(r);
+      });
+      loadAiUsage();
+    } catch (err) {
+      out.innerHTML = `<div class="api-test-msg err">${escHtml(err.message)}</div>`;
     }
   }
 
@@ -2208,6 +2621,7 @@
 
     // Scanner, Favorites Funnel & Compare buttons
     $("run-batch-scan-btn").addEventListener("click", runBatchScan);
+    $("run-ai-portfolio-btn")?.addEventListener("click", runAiPortfolioReview);
     $("clear-compare-btn").addEventListener("click", () => {
       state.compareList = [];
       $("compare-count-badge").textContent = "0";
@@ -2248,9 +2662,31 @@
     });
 
     // Settings Modal
-    $("open-settings-btn").addEventListener("click", () => {
+    const openSettingsTab = (tabName = null) => {
       populateSettingsModal();
+      loadAiUsage();
       $("settings-modal").classList.remove("hidden");
+      if (tabName) {
+        document.querySelectorAll(".modal-tab").forEach((t) => t.classList.toggle("active", t.dataset.stab === tabName));
+        document.querySelectorAll(".stab-pane").forEach((p) => {
+          const active = p.id === `stab-${tabName}`;
+          p.classList.toggle("active", active);
+          p.classList.toggle("hidden", !active);
+        });
+      }
+    };
+    $("open-settings-btn").addEventListener("click", () => openSettingsTab());
+    $("topbar-ai-cost-btn")?.addEventListener("click", () => openSettingsTab("ai"));
+    $("btn-refresh-ai-usage")?.addEventListener("click", () => loadAiUsage());
+    $("btn-reset-ai-usage")?.addEventListener("click", async () => {
+      if (!confirm("AI利用履歴・費用カウンターをリセットしますか？")) return;
+      try {
+        await apiJson("/api/ai/usage/reset", { method: "POST" });
+        await loadAiUsage();
+        showStatus("AI利用履歴・費用カウンターをリセットしました。");
+      } catch (err) {
+        showStatus(err.message, "error");
+      }
     });
     const closeModal = () => $("settings-modal").classList.add("hidden");
     $("close-settings-btn").addEventListener("click", closeModal);

@@ -395,6 +395,15 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "alpha_vantage_api_key": "",
         "gemini_api_key": "",
     },
+    "ai_features": {
+        "enabled": True,
+        "model": "gemini-2.5-flash",
+        "enable_shikiho_comment": True,
+        "enable_news_digest": True,
+        "enable_portfolio_review": True,
+        "enable_ir_summary": True,
+        "usd_jpy_rate": 155.0,
+    },
     "ui": {
         "theme": "editorial",  # editorial | night
         "default_market": "ALL",

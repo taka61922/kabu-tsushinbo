@@ -21,15 +21,26 @@ from .firebase_service import (
     is_auth_required,
     list_allowed_users,
     load_firebase_web_config,
+    load_user_ai_usage,
     load_user_settings,
     load_user_watchlist,
     mask_user_settings,
+    record_user_ai_usage,
     remove_allowed_user,
     require_admin_user,
     require_allowed_user,
+    reset_user_ai_usage,
     reset_user_settings,
     save_user_settings,
     save_user_watchlist,
+)
+from .gemini_service import (
+    FEATURE_LABELS as AI_FEATURE_LABELS,
+    GEMINI_PRICING_USD_PER_1M,
+    generate_ir_summary,
+    generate_news_digest,
+    generate_portfolio_review,
+    generate_shikiho_comment,
 )
 from .jpx_market_data import get_major_indices_ohlc, get_market_overview, get_stock_jpx_context
 from .market_catalog import get_catalog_entry, get_jpx_master_info, refresh_jpx_master, resolve_query_to_symbol, search_stocks
@@ -369,6 +380,8 @@ async def api_update_settings(
         payload["valuation_rules"] = req.valuation_rules
     if req.seasonality_rules is not None:
         payload["seasonality_rules"] = req.seasonality_rules
+    if req.ai_features is not None:
+        payload["ai_features"] = req.ai_features
     if req.ui is not None:
         payload["ui"] = req.ui
     if req.data_sources is not None:
@@ -514,6 +527,175 @@ async def api_delete_watchlist(
     items = [x for x in load_user_watchlist(user) if str(x.get("symbol", "")).upper() != sym]
     save_user_watchlist(user, items)
     return [_normalize_watchlist_item(x) for x in items]
+
+
+# ---------------- Gemini AI Analysis & Cost Tracking Endpoints ----------------
+
+
+class AiShikihoRequest(BaseModel):
+    symbol: str
+    report_context: Dict[str, Any]
+
+
+class AiNewsDigestRequest(BaseModel):
+    symbol: str
+    name: str
+    news: List[Dict[str, Any]] = []
+
+
+class AiPortfolioReviewRequest(BaseModel):
+    filter_label: str = "お気に入り・管理リスト"
+    items: List[Dict[str, Any]] = []
+
+
+class AiIrSummaryRequest(BaseModel):
+    symbol: str
+    name: str
+    text_content: str = ""
+    pdf_base64: str = ""
+
+
+def _resolve_ai_runtime(user: AuthUser, feature_flag: str) -> tuple[str, str, float]:
+    settings = load_user_settings(user)
+    ai_cfg = settings.get("ai_features") or {}
+    if not ai_cfg.get("enabled", True):
+        raise HTTPException(status_code=403, detail="AI機能が無効化されています。「⚙ 詳細設定 → ✨ AI設定・費用」で有効化してください。")
+    if not ai_cfg.get(feature_flag, True):
+        raise HTTPException(status_code=403, detail="このAI機能は設定で無効化されています。「⚙ 詳細設定 → ✨ AI設定・費用」で有効化してください。")
+    api_key = ((settings.get("data_sources") or {}).get("gemini_api_key") or "").strip()
+    if not api_key:
+        raise HTTPException(status_code=400, detail="Gemini APIキーが未設定です。「⚙ 詳細設定 → 外部API連携」で設定してください。")
+    model = str(ai_cfg.get("model") or "gemini-2.5-flash")
+    usd_jpy = float(ai_cfg.get("usd_jpy_rate") or 155.0)
+    return api_key, model, usd_jpy
+
+
+@app.get("/api/ai/usage")
+async def api_get_ai_usage(user: AuthUser = Depends(require_allowed_user)) -> Dict[str, Any]:
+    settings = load_user_settings(user)
+    ai_cfg = settings.get("ai_features") or {}
+    usd_jpy = float(ai_cfg.get("usd_jpy_rate") or 155.0)
+    usage = load_user_ai_usage(user)
+    ym = datetime.now(timezone.utc).astimezone().strftime("%Y-%m")
+    month_cur = (usage.get("monthly") or {}).get(ym) or {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+    return {
+        "usage": usage,
+        "current_month": ym,
+        "current_month_usage": month_cur,
+        "usd_jpy_rate": usd_jpy,
+        "feature_labels": AI_FEATURE_LABELS,
+        "pricing_per_1m_usd": {k: {"input": v[0], "output": v[1]} for k, v in GEMINI_PRICING_USD_PER_1M.items()},
+    }
+
+
+@app.post("/api/ai/usage/reset")
+async def api_reset_ai_usage(user: AuthUser = Depends(require_allowed_user)) -> Dict[str, Any]:
+    fresh = reset_user_ai_usage(user)
+    return {"ok": True, "usage": fresh}
+
+
+@app.post("/api/ai/shikiho-comment")
+async def api_ai_shikiho_comment(
+    req: AiShikihoRequest,
+    user: AuthUser = Depends(require_allowed_user),
+) -> Dict[str, Any]:
+    api_key, model, usd_jpy = _resolve_ai_runtime(user, "enable_shikiho_comment")
+    try:
+        result, call_usage = await generate_shikiho_comment(api_key, model, req.report_context)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    total_usage = record_user_ai_usage(
+        user,
+        feature="shikiho_comment",
+        symbol=req.symbol.upper(),
+        model=call_usage["model"],
+        input_tokens=call_usage["input_tokens"],
+        output_tokens=call_usage["output_tokens"],
+        cost_usd=call_usage["cost_usd"],
+    )
+    call_usage["cost_jpy"] = round(call_usage["cost_usd"] * usd_jpy, 2)
+    return {"ok": True, "result": result, "call_usage": call_usage, "total_usage": total_usage}
+
+
+@app.post("/api/ai/news-digest")
+async def api_ai_news_digest(
+    req: AiNewsDigestRequest,
+    user: AuthUser = Depends(require_allowed_user),
+) -> Dict[str, Any]:
+    api_key, model, usd_jpy = _resolve_ai_runtime(user, "enable_news_digest")
+    if not req.news:
+        raise HTTPException(status_code=400, detail="分析対象のニュースがありません。")
+    try:
+        result, call_usage = await generate_news_digest(api_key, model, req.symbol, req.name, req.news)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    total_usage = record_user_ai_usage(
+        user,
+        feature="news_digest",
+        symbol=req.symbol.upper(),
+        model=call_usage["model"],
+        input_tokens=call_usage["input_tokens"],
+        output_tokens=call_usage["output_tokens"],
+        cost_usd=call_usage["cost_usd"],
+    )
+    call_usage["cost_jpy"] = round(call_usage["cost_usd"] * usd_jpy, 2)
+    return {"ok": True, "result": result, "call_usage": call_usage, "total_usage": total_usage}
+
+
+@app.post("/api/ai/portfolio-review")
+async def api_ai_portfolio_review(
+    req: AiPortfolioReviewRequest,
+    user: AuthUser = Depends(require_allowed_user),
+) -> Dict[str, Any]:
+    api_key, model, usd_jpy = _resolve_ai_runtime(user, "enable_portfolio_review")
+    items = req.items or [x.model_dump() for x in [_normalize_watchlist_item(w) for w in load_user_watchlist(user)]]
+    if not items:
+        raise HTTPException(status_code=400, detail="総評対象の銘柄が登録されていません。")
+    try:
+        result, call_usage = await generate_portfolio_review(api_key, model, req.filter_label, items)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    total_usage = record_user_ai_usage(
+        user,
+        feature="portfolio_review",
+        symbol=f"LIST({len(items)})",
+        model=call_usage["model"],
+        input_tokens=call_usage["input_tokens"],
+        output_tokens=call_usage["output_tokens"],
+        cost_usd=call_usage["cost_usd"],
+    )
+    call_usage["cost_jpy"] = round(call_usage["cost_usd"] * usd_jpy, 2)
+    return {"ok": True, "result": result, "call_usage": call_usage, "total_usage": total_usage}
+
+
+@app.post("/api/ai/ir-summary")
+async def api_ai_ir_summary(
+    req: AiIrSummaryRequest,
+    user: AuthUser = Depends(require_allowed_user),
+) -> Dict[str, Any]:
+    api_key, model, usd_jpy = _resolve_ai_runtime(user, "enable_ir_summary")
+    try:
+        result, call_usage = await generate_ir_summary(
+            api_key,
+            model,
+            req.symbol,
+            req.name,
+            text_content=req.text_content,
+            pdf_base64=req.pdf_base64,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    total_usage = record_user_ai_usage(
+        user,
+        feature="ir_summary",
+        symbol=req.symbol.upper(),
+        model=call_usage["model"],
+        input_tokens=call_usage["input_tokens"],
+        output_tokens=call_usage["output_tokens"],
+        cost_usd=call_usage["cost_usd"],
+    )
+    call_usage["cost_jpy"] = round(call_usage["cost_usd"] * usd_jpy, 2)
+    return {"ok": True, "result": result, "call_usage": call_usage, "total_usage": total_usage}
 
 
 # ---------------- Admin-Only Allowlist Management Endpoints ----------------

@@ -239,6 +239,7 @@ class SettingsUpdateRequest(BaseModel):
     valuation_rules: Optional[Dict[str, Any]] = None
     seasonality_rules: Optional[Dict[str, Any]] = None
     data_sources: Optional[Dict[str, Any]] = None
+    ai_features: Optional[Dict[str, Any]] = None
     ui: Optional[Dict[str, Any]] = None
 
 

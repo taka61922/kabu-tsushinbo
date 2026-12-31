@@ -233,6 +233,7 @@ def save_user_settings(user: AuthUser, patch: Dict[str, Any]) -> Dict[str, Any]:
             "ownerId": user.uid,
             "settings": merged_settings,
             "watchlist": watchlist[:100],
+            "ai_usage": existing_data.get("ai_usage") or {},
             "updatedAt": firestore.SERVER_TIMESTAMP,
         }
     )
@@ -260,6 +261,7 @@ def reset_user_settings(user: AuthUser) -> Dict[str, Any]:
             "ownerId": user.uid,
             "settings": reset_data,
             "watchlist": watchlist[:100],
+            "ai_usage": existing_data.get("ai_usage") or {},
             "updatedAt": firestore.SERVER_TIMESTAMP,
         }
     )
@@ -299,10 +301,107 @@ def save_user_watchlist(user: AuthUser, items: List[Dict[str, str]]) -> List[Dic
             "ownerId": user.uid,
             "settings": current_settings,
             "watchlist": clean_items,
+            "ai_usage": existing_data.get("ai_usage") or {},
             "updatedAt": firestore.SERVER_TIMESTAMP,
         }
     )
     return clean_items
+
+
+def load_user_ai_usage(user: AuthUser) -> Dict[str, Any]:
+    from .gemini_service import empty_usage_record, load_local_ai_usage
+
+    if not is_auth_required():
+        return load_local_ai_usage()
+    try:
+        db = _get_firestore()
+        doc = db.collection("user_configs").document(user.uid).get()
+        if doc.exists:
+            data = doc.to_dict() or {}
+            u = data.get("ai_usage")
+            if isinstance(u, dict) and u:
+                base = empty_usage_record()
+                base.update(u)
+                return base
+    except Exception:
+        pass
+    return empty_usage_record()
+
+
+def record_user_ai_usage(
+    user: AuthUser,
+    *,
+    feature: str,
+    symbol: str,
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    cost_usd: float,
+) -> Dict[str, Any]:
+    from .gemini_service import merge_usage_record, save_local_ai_usage
+
+    current = load_user_ai_usage(user)
+    updated = merge_usage_record(
+        current,
+        feature=feature,
+        symbol=symbol,
+        model=model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cost_usd=cost_usd,
+    )
+    if not is_auth_required():
+        return save_local_ai_usage(updated)
+
+    from google.cloud import firestore
+
+    db = _get_firestore()
+    ref = db.collection("user_configs").document(user.uid)
+    doc = ref.get()
+    existing_data = doc.to_dict() if doc.exists else {}
+    current_settings = _deep_merge(DEFAULT_SETTINGS, existing_data.get("settings") or {})
+    watchlist = existing_data.get("watchlist")
+    if not isinstance(watchlist, list):
+        watchlist = list(DEFAULT_WATCHLIST)
+    ref.set(
+        {
+            "ownerId": user.uid,
+            "settings": current_settings,
+            "watchlist": watchlist[:100],
+            "ai_usage": updated,
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+        }
+    )
+    return updated
+
+
+def reset_user_ai_usage(user: AuthUser) -> Dict[str, Any]:
+    from .gemini_service import empty_usage_record, save_local_ai_usage
+
+    fresh = empty_usage_record()
+    if not is_auth_required():
+        return save_local_ai_usage(fresh)
+
+    from google.cloud import firestore
+
+    db = _get_firestore()
+    ref = db.collection("user_configs").document(user.uid)
+    doc = ref.get()
+    existing_data = doc.to_dict() if doc.exists else {}
+    current_settings = _deep_merge(DEFAULT_SETTINGS, existing_data.get("settings") or {})
+    watchlist = existing_data.get("watchlist")
+    if not isinstance(watchlist, list):
+        watchlist = list(DEFAULT_WATCHLIST)
+    ref.set(
+        {
+            "ownerId": user.uid,
+            "settings": current_settings,
+            "watchlist": watchlist[:100],
+            "ai_usage": fresh,
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+        }
+    )
+    return fresh
 
 
 # ---------------- Admin Allowlist Management ----------------

@@ -35,6 +35,8 @@ FEATURE_LABELS: Dict[str, str] = {
     "news_digest": "② AIニュース深掘り",
     "portfolio_review": "③ AIポートフォリオ総評",
     "ir_summary": "④ AI決算短信・IR要約",
+    "chart_analysis": "⑤ AIチャート分析（全6時間軸）",
+    "macro_fundamental": "⑥ AIファンダメンタル・業界・経済・政治社会分析",
 }
 
 
@@ -349,3 +351,61 @@ async def generate_ir_summary(
         parts.append({"text": f"銘柄: {name} ({symbol})\n以下の決算短信・IRテキストを要約してください:\n\n{txt[:28000]}"})
 
     return await _call_gemini_json(api_key, model, sys_prompt, parts)
+
+
+async def generate_ai_chart_analysis(
+    api_key: str,
+    model: str,
+    symbol: str,
+    name: str,
+    currency: str,
+    active_tf: str,
+    tf_summaries: Dict[str, Any],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Feature 5: AI multi-timeframe technical chart analysis + AI-drawn support/resistance/neckline/trendlines."""
+    sys_prompt = (
+        "あなたはプロフェッショナルなテクニカルアナリストです。"
+        "与えられた6つの時間軸（2週間・1か月・3か月・6か月・日足(1年)・週足(3年)）のテクニカル指標、"
+        "ゴールデンクロス/デッドクロス、ローソク足パターン（大陽線/丸坊主/カラカサ/トンカチ/包み線/毛抜き/三兵/明星など）、"
+        "チャートパターン（ダブルトップ/ボトム・トライアングル・ウェッジ・レクタングル）、サポート/レジスタンス/ネックライン候補を分析し、"
+        "日本語JSONで返してください。投資助言（売買の断定）は避け、客観的なテクニカル状況と価格帯の目安として記述してください。\n"
+        '出力JSONスキーマ: {'
+        '"overall_trend": "総合トレンド判定（例：中長期上昇トレンド・短期押し目圏）", '
+        '"trend_bias": "bullish|bearish|neutral", '
+        '"summary": "全体テクニカル総評（2〜3文）", '
+        '"timeframe_table": [{"tf": "2w|1m|3m|6m|1d|1w", "label": "表示名", "trend": "上昇|下降|レンジ", "signal": "主要シグナル（GC/DC/パターン等）", "note": "一言解説"}], '
+        '"key_patterns": ["検知された重要ローソク足/チャートパターン解説1", "解説2"], '
+        '"ai_lines": [{"type": "support|resistance|neckline|trendline", "label": "短いライン名(例: AIサポート 2,450)", "price_start": 数値, "price_end": 数値, "reason": "このラインを引いた根拠"}], '
+        '"watch_levels": {"breakout_up": "上抜け注目水準", "support_hold": "下値支持・押し目水準", "invalidation": "トレンド崩れ警戒水準"}'
+        '}'
+    )
+    user_text = (
+        f"銘柄: {name} ({symbol}, 通貨: {currency})\n"
+        f"現在表示中の時間軸: {active_tf}（ai_linesはこの時間軸の価格レンジに収まる実価格の数値で最大4本提案してください）\n"
+        f"各時間軸テクニカルサマリー:\n{json.dumps(tf_summaries, ensure_ascii=False)}"
+    )
+    return await _call_gemini_json(api_key, model, sys_prompt, [{"text": user_text}])
+
+
+async def generate_ai_macro_fundamental(
+    api_key: str,
+    model: str,
+    context: Dict[str, Any],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Feature 6: Multi-angle Fundamental, Industry, Macroeconomic Indicators, and Political/Social Factor Analysis."""
+    sys_prompt = (
+        "あなたは機関投資家向けリサーチのストラテジスト兼ファンダメンタルアナリストです。"
+        "対象企業について、①ファンダメンタル分析、②業界の状況、③経済指標（金利・為替・インフレ・景気循環）、"
+        "④政治的・社会的要因（政策・規制・地政学・関税・人口動態・DX/AI・脱炭素等）の4つの切り口で深掘り分析し、日本語JSONで返してください。"
+        "売買の断定・推奨は避け、企業業績への追い風・逆風と監視ポイントを整理してください。\n"
+        '出力JSONスキーマ: {'
+        '"headline": "4軸を統合した全体見立て（1〜2文）", '
+        '"fundamental": {"rating": "強み|堅調|課題あり", "summary": "収益構造・競争優位・財務の質（2〜3文）", "points": ["要点1", "要点2", "要点3"]}, '
+        '"industry": {"rating": "追い風|中立|逆風", "summary": "市場成長性・競合構造・サプライチェーン動向（2〜3文）", "points": ["要点1", "要点2", "要点3"]}, '
+        '"economy": {"rating": "追い風|中立|逆風", "summary": "金利・為替・インフレ・景気指標への感応度（2〜3文）", "points": ["要点1", "要点2", "要点3"]}, '
+        '"political_social": {"rating": "追い風|中立|逆風", "summary": "政策・規制・地政学・関税・社会構造変化の影響（2〜3文）", "points": ["要点1", "要点2", "要点3"]}, '
+        '"key_watch_events": ["今後3〜6か月で注視すべきマクロ/業界イベント1", "イベント2", "イベント3"]'
+        '}'
+    )
+    user_text = f"以下の企業・財務・市場情報から4つの切り口で分析してください:\n{json.dumps(context, ensure_ascii=False)}"
+    return await _call_gemini_json(api_key, model, sys_prompt, [{"text": user_text}])

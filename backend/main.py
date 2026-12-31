@@ -37,11 +37,14 @@ from .firebase_service import (
 from .gemini_service import (
     FEATURE_LABELS as AI_FEATURE_LABELS,
     GEMINI_PRICING_USD_PER_1M,
+    generate_ai_chart_analysis,
+    generate_ai_macro_fundamental,
     generate_ir_summary,
     generate_news_digest,
     generate_portfolio_review,
     generate_shikiho_comment,
 )
+from .technical_engine import get_technical_chart_data
 from .jpx_market_data import get_major_indices_ohlc, get_market_overview, get_stock_jpx_context
 from .market_catalog import get_catalog_entry, get_jpx_master_info, refresh_jpx_master, resolve_query_to_symbol, search_stocks
 from .models import (
@@ -689,6 +692,89 @@ async def api_ai_ir_summary(
     total_usage = record_user_ai_usage(
         user,
         feature="ir_summary",
+        symbol=req.symbol.upper(),
+        model=call_usage["model"],
+        input_tokens=call_usage["input_tokens"],
+        output_tokens=call_usage["output_tokens"],
+        cost_usd=call_usage["cost_usd"],
+    )
+    call_usage["cost_jpy"] = round(call_usage["cost_usd"] * usd_jpy, 2)
+    return {"ok": True, "result": result, "call_usage": call_usage, "total_usage": total_usage}
+
+
+@app.get("/api/technical/{symbol:path}")
+async def api_technical_chart(
+    symbol: str,
+    refresh: bool = Query(False),
+    user: AuthUser = Depends(require_allowed_user),
+) -> Dict[str, Any]:
+    try:
+        return await get_technical_chart_data(symbol, force_refresh=refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"詳細テクニカルチャート取得エラー: {exc}") from exc
+
+
+class AiChartAnalysisRequest(BaseModel):
+    symbol: str
+    name: str
+    currency: str = "JPY"
+    active_tf: str = "3m"
+
+
+class AiMacroFundamentalRequest(BaseModel):
+    symbol: str
+    context: Dict[str, Any]
+
+
+@app.post("/api/ai/chart-analysis")
+async def api_ai_chart_analysis(
+    req: AiChartAnalysisRequest,
+    user: AuthUser = Depends(require_allowed_user),
+) -> Dict[str, Any]:
+    api_key, model, usd_jpy = _resolve_ai_runtime(user, "enable_chart_analysis")
+    try:
+        tech_data = await get_technical_chart_data(req.symbol)
+        tf_summaries = {
+            k: {
+                "label": v.get("label"),
+                "count": v.get("count"),
+                "summary": v.get("summary"),
+            }
+            for k, v in (tech_data.get("timeframes") or {}).items()
+        }
+        result, call_usage = await generate_ai_chart_analysis(
+            api_key, model, req.symbol, req.name, req.currency, req.active_tf, tf_summaries
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    total_usage = record_user_ai_usage(
+        user,
+        feature="chart_analysis",
+        symbol=req.symbol.upper(),
+        model=call_usage["model"],
+        input_tokens=call_usage["input_tokens"],
+        output_tokens=call_usage["output_tokens"],
+        cost_usd=call_usage["cost_usd"],
+    )
+    call_usage["cost_jpy"] = round(call_usage["cost_usd"] * usd_jpy, 2)
+    return {"ok": True, "result": result, "call_usage": call_usage, "total_usage": total_usage}
+
+
+@app.post("/api/ai/macro-fundamental")
+async def api_ai_macro_fundamental(
+    req: AiMacroFundamentalRequest,
+    user: AuthUser = Depends(require_allowed_user),
+) -> Dict[str, Any]:
+    api_key, model, usd_jpy = _resolve_ai_runtime(user, "enable_macro_fundamental")
+    try:
+        result, call_usage = await generate_ai_macro_fundamental(api_key, model, req.context)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    total_usage = record_user_ai_usage(
+        user,
+        feature="macro_fundamental",
         symbol=req.symbol.upper(),
         model=call_usage["model"],
         input_tokens=call_usage["input_tokens"],

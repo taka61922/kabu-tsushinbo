@@ -402,6 +402,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "enable_news_digest": True,
         "enable_portfolio_review": True,
         "enable_ir_summary": True,
+        "enable_chart_analysis": True,
+        "enable_macro_fundamental": True,
         "usd_jpy_rate": 155.0,
     },
     "ui": {

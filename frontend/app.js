@@ -899,20 +899,22 @@
         const showF1 = ai.enabled && ai.enable_shikiho_comment;
         const showF2 = ai.enabled && ai.enable_news_digest;
         const showF4 = ai.enabled && ai.enable_ir_summary;
-        if (!showF1 && !showF2 && !showF4) return "";
+        const showF6 = ai.enabled && ai.enable_macro_fundamental;
+        if (!showF1 && !showF2 && !showF4 && !showF6) return "";
         return `
           <!-- A3. Gemini AI Analysis Panel -->
           <section class="panel-card ai-panel-card" id="section-ai-panel">
             <div class="panel-head-row" style="margin-bottom:10px;">
               <div>
                 <span class="section-kicker">GEMINI AI ANALYST · ${escHtml(ai.model)}</span>
-                <h2 class="section-title" style="font-size:1.05rem;">✨ Gemini AI 定性分析（四季報コメント・ニュース深掘り・IR要約）</h2>
+                <h2 class="section-title" style="font-size:1.05rem;">✨ Gemini AI 定性・ファンダ・マクロ多角分析</h2>
                 <p class="section-sub">${ai.key_set ? "ボタンを押した時だけ実行されます（実行ごとにトークン数と推定費用を自動記録）。" : "※「⚙ 詳細設定 → 外部API連携」で Gemini APIキーを設定すると利用できます。"}</p>
               </div>
               <div class="panel-actions" style="flex-wrap:wrap;">
                 ${showF1 ? `<button id="btn-ai-shikiho" class="btn-outline btn-ai-accent" type="button">✨ ① AI四季報風コメント</button>` : ""}
                 ${showF2 ? `<button id="btn-ai-news" class="btn-outline btn-ai-accent" type="button">📰 ② AIニュース深掘り</button>` : ""}
                 ${showF4 ? `<button id="btn-ai-ir-toggle" class="btn-outline btn-ai-accent" type="button">📄 ④ 決算短信・IR要約</button>` : ""}
+                ${showF6 ? `<button id="btn-ai-macro" class="btn-outline btn-ai-accent" type="button">🌍 ⑥ ファンダ・業界・経済・政治社会</button>` : ""}
               </div>
             </div>
 
@@ -937,6 +939,24 @@
           </section>
         `;
       })()}
+
+      <!-- A4. Detailed Technical Chart (Candlesticks, Trend/Volatility, Drawing, Fibonacci & AI Chart Analysis) -->
+      <section class="panel-card" id="section-technical-chart">
+        <div class="panel-head-row" style="margin-bottom:10px;">
+          <div>
+            <span class="section-kicker">DETAILED TECHNICAL CHART · 日本式ローソク足（陽線赤／陰線青）</span>
+            <h2 class="section-title">詳細テクニカルチャート（トレンド・ボラ・直線・フィボナッチ）</h2>
+            <p class="section-sub">2週間〜週足(3年)の切替、SMA/EMA/一目均衡表/ボリンジャー/RSI/MACD/ATR、直線・水平線・リトレースメント・ファン・アーク描画に対応。</p>
+          </div>
+          <div class="panel-actions">
+            ${getAiConfig().enabled && getAiConfig().enable_chart_analysis ? `<button id="btn-ai-chart-analysis" class="btn-primary" type="button">✨ ⑤ AIチャート分析（全6時間軸＋ライン自動描画）</button>` : ""}
+          </div>
+        </div>
+        <div id="tech-chart-mount" class="tc-mount-wrap">
+          <div class="ai-loading">📈 詳細ローソク足・テクニカル指標（6時間軸）を読み込み中...</div>
+        </div>
+        <div id="ai-chart-result" class="ai-result-box hidden"></div>
+      </section>
 
       <!-- B. Buy Verdict & Target Buy Price -->
       <section class="panel-card" id="section-valuation">
@@ -1347,11 +1367,16 @@
       if ($("ai-ir-pdf-name")) $("ai-ir-pdf-name").textContent = f ? `${f.name} (${(f.size / 1024).toFixed(0)} KB)` : "PDF未選択";
     });
     $("btn-ai-ir-run")?.addEventListener("click", () => runAiIrSummary(r));
+    $("btn-ai-macro")?.addEventListener("click", () => runAiMacroFundamental(r));
+    $("btn-ai-chart-analysis")?.addEventListener("click", () => runAiChartAnalysis(r));
     document.querySelectorAll("[data-scroll-pillar]").forEach((el) => {
       el.addEventListener("click", () => {
         document.getElementById(`pillar-${el.dataset.scrollPillar}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
       });
     });
+
+    // Asynchronously load & mount interactive multi-timeframe technical chart
+    loadTechnicalChart(r);
   }
 
   function exportReportMarkdown(r) {
@@ -2138,6 +2163,8 @@
     if ($("set-ai-f2")) $("set-ai-f2").checked = ai.enable_news_digest !== false;
     if ($("set-ai-f3")) $("set-ai-f3").checked = ai.enable_portfolio_review !== false;
     if ($("set-ai-f4")) $("set-ai-f4").checked = ai.enable_ir_summary !== false;
+    if ($("set-ai-f5")) $("set-ai-f5").checked = ai.enable_chart_analysis !== false;
+    if ($("set-ai-f6")) $("set-ai-f6").checked = ai.enable_macro_fundamental !== false;
     if ($("set-ai-model")) {
       const mVal = ai.model && ai.model !== "gemini-2.5-flash" && ai.model !== "gemini-2.0-flash" ? ai.model : "gemini-3.5-flash-lite";
       $("set-ai-model").value = mVal;
@@ -2215,6 +2242,8 @@
         enable_news_digest: $("set-ai-f2") ? $("set-ai-f2").checked : true,
         enable_portfolio_review: $("set-ai-f3") ? $("set-ai-f3").checked : true,
         enable_ir_summary: $("set-ai-f4") ? $("set-ai-f4").checked : true,
+        enable_chart_analysis: $("set-ai-f5") ? $("set-ai-f5").checked : true,
+        enable_macro_fundamental: $("set-ai-f6") ? $("set-ai-f6").checked : true,
         usd_jpy_rate: $("set-ai-usdjpy") ? Number($("set-ai-usdjpy").value || 155) : 155,
       },
     };
@@ -2234,7 +2263,7 @@
     }
   }
 
-  /* ---------------- Gemini AI Features (1-4) & Cost Tracker ---------------- */
+  /* ---------------- Gemini AI Features (1-6) & Cost Tracker ---------------- */
 
   function getAiConfig() {
     const ai = state.settings?.ai_features || {};
@@ -2246,6 +2275,8 @@
       enable_news_digest: ai.enable_news_digest !== false,
       enable_portfolio_review: ai.enable_portfolio_review !== false,
       enable_ir_summary: ai.enable_ir_summary !== false,
+      enable_chart_analysis: ai.enable_chart_analysis !== false,
+      enable_macro_fundamental: ai.enable_macro_fundamental !== false,
       usd_jpy_rate: Number(ai.usd_jpy_rate || 155),
       key_set: Boolean(flags.gemini_api_key_set),
     };
@@ -2564,6 +2595,170 @@
         if ($("report-tags-input") && sugTags.length) $("report-tags-input").value = sugTags.join(", ");
         saveReportMemoAndSnapshot(r);
       });
+      loadAiUsage();
+    } catch (err) {
+      out.innerHTML = `<div class="api-test-msg err">${escHtml(err.message)}</div>`;
+    }
+  }
+
+  let _activeTechChartCtrl = null;
+
+  async function loadTechnicalChart(r) {
+    const mountEl = $("tech-chart-mount");
+    if (!mountEl || !window.KabuTechChart) return;
+    _activeTechChartCtrl = null;
+    try {
+      const data = await apiJson(`/api/technical/${encodeURIComponent(r.symbol)}`);
+      if (!state.currentReport || state.currentReport.symbol !== r.symbol) return;
+      _activeTechChartCtrl = window.KabuTechChart.mount(mountEl, data, {
+        currencySymbol: r.currency_symbol,
+        currency: r.currency,
+      });
+    } catch (err) {
+      mountEl.innerHTML = `<div class="api-test-msg err">詳細チャート読込エラー: ${escHtml(err.message)}</div>`;
+    }
+  }
+
+  async function runAiChartAnalysis(r) {
+    const out = $("ai-chart-result");
+    if (!out) return;
+    const activeTf = _activeTechChartCtrl ? _activeTechChartCtrl.getTimeframe() : "3m";
+    out.classList.remove("hidden");
+    out.innerHTML = `<div class="ai-loading">✨ Gemini AI が全6時間軸（2週間・1か月・3か月・6か月・日足・週足）のテクニカルと重要ラインを分析中...</div>`;
+    try {
+      const res = await apiJson("/api/ai/chart-analysis", {
+        method: "POST",
+        body: JSON.stringify({
+          symbol: r.symbol,
+          name: r.name,
+          currency: r.currency,
+          active_tf: activeTf,
+        }),
+      });
+      const d = res.result || {};
+      const tfRows = Array.isArray(d.timeframe_table) ? d.timeframe_table : [];
+      const aiLines = Array.isArray(d.ai_lines) ? d.ai_lines : [];
+      const keyPats = Array.isArray(d.key_patterns) ? d.key_patterns : [];
+      const wl = d.watch_levels || {};
+
+      // Overlay AI-determined lines directly onto the interactive technical chart!
+      if (_activeTechChartCtrl && aiLines.length) {
+        _activeTechChartCtrl.setAiLines(aiLines);
+      }
+
+      out.innerHTML = `
+        <div class="ai-res-head">
+          <strong>✨ ⑤ AI チャート分析（全6時間軸 ＋ チャート上へライン自動描画済）</strong>
+          <span class="tc-pat-badge bias-${d.trend_bias === "bullish" ? "bullish" : d.trend_bias === "bearish" ? "bearish" : "neutral"}">${escHtml(d.overall_trend || "—")}</span>
+        </div>
+        <p class="ai-main-text">${escHtml(d.summary || d.raw_text || "")}</p>
+
+        ${
+          tfRows.length
+            ? `<div style="overflow-x:auto;margin:8px 0;">
+                <table class="data-table" style="font-size:0.8rem;">
+                  <thead><tr><th>時間軸</th><th>トレンド</th><th>主要シグナル（GC/DC/パターン）</th><th>AI解説</th></tr></thead>
+                  <tbody>
+                    ${tfRows
+                      .map(
+                        (row) => `
+                      <tr>
+                        <td><strong>${escHtml(row.label || row.tf)}</strong></td>
+                        <td><span class="cat-pill">${escHtml(row.trend || "—")}</span></td>
+                        <td>${escHtml(row.signal || "—")}</td>
+                        <td>${escHtml(row.note || "—")}</td>
+                      </tr>
+                    `
+                      )
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>`
+            : ""
+        }
+
+        <div class="ai-two-col">
+          <div class="ai-sub-box good">
+            <strong>📐 AIがチャート上へ描画した重要ライン（${aiLines.length}本）</strong>
+            <ul style="margin:6px 0 0 16px;font-size:0.8rem;">
+              ${aiLines.map((l) => `<li><strong>${escHtml(l.label || l.type)}</strong>: ${escHtml(l.reason || "")}</li>`).join("") || "<li>ライン候補なし</li>"}
+            </ul>
+          </div>
+          <div class="ai-sub-box">
+            <strong>🎯 注目価格帯 ＆ パターン解説</strong>
+            <div style="font-size:0.8rem;margin-top:4px;line-height:1.55;">
+              ${wl.breakout_up ? `<div>▲ 上抜け注目: <strong>${escHtml(wl.breakout_up)}</strong></div>` : ""}
+              ${wl.support_hold ? `<div>🛡 下値支持・押し目: <strong>${escHtml(wl.support_hold)}</strong></div>` : ""}
+              ${wl.invalidation ? `<div>⚠ 崩れ警戒ライン: <strong>${escHtml(wl.invalidation)}</strong></div>` : ""}
+              ${keyPats.length ? `<ul style="margin:6px 0 0 16px;">${keyPats.map((p) => `<li>${escHtml(p)}</li>`).join("")}</ul>` : ""}
+            </div>
+          </div>
+        </div>
+        ${renderAiCostFoot(res.call_usage)}
+      `;
+      loadAiUsage();
+    } catch (err) {
+      out.innerHTML = `<div class="api-test-msg err">${escHtml(err.message)}</div>`;
+    }
+  }
+
+  async function runAiMacroFundamental(r) {
+    const out = $("ai-report-result");
+    if (!out) return;
+    out.classList.remove("hidden");
+    out.innerHTML = `<div class="ai-loading">🌍 Gemini AI が「ファンダメンタル・業界動向・経済指標・政治社会要因」の4切り口で深掘り分析中...</div>`;
+    try {
+      const ctx = {
+        symbol: r.symbol,
+        name: r.name,
+        market: r.market,
+        stock_type: r.stock_type,
+        sector: r.sector,
+        industry: r.industry,
+        currency: r.currency,
+        current_price: r.current_price,
+        market_cap: r.market_cap_formatted,
+        overall_grade: r.overall_grade,
+        overall_score: r.overall_score,
+        company_summary: (r.company_summary || "").slice(0, 700),
+        pillars: (r.pillars || []).map((p) => ({ title: p.title, grade: p.grade, score: p.score, summary: p.summary })),
+        annual_trends: (r.annual_trends || []).slice(-3),
+        recent_news: (r.news_disclosures || []).slice(0, 6).map((n) => n.title),
+      };
+      const res = await apiJson("/api/ai/macro-fundamental", {
+        method: "POST",
+        body: JSON.stringify({ symbol: r.symbol, context: ctx }),
+      });
+      const d = res.result || {};
+      const cardHtml = (icon, title, obj) => {
+        if (!obj) return "";
+        const pts = Array.isArray(obj.points) ? obj.points : [];
+        return `
+          <div class="macro-card">
+            <div class="macro-card-head">
+              <strong>${icon} ${title}</strong>
+              ${obj.rating ? `<span class="cat-pill">${escHtml(obj.rating)}</span>` : ""}
+            </div>
+            <p class="macro-card-sum">${escHtml(obj.summary || "")}</p>
+            ${pts.length ? `<ul class="macro-pts">${pts.map((p) => `<li>${escHtml(p)}</li>`).join("")}</ul>` : ""}
+          </div>
+        `;
+      };
+      const events = Array.isArray(d.key_watch_events) ? d.key_watch_events : [];
+      out.innerHTML = `
+        <div class="ai-res-head">
+          <strong>🌍 ⑥ AI ファンダメンタル・業界・経済指標・政治社会 4軸分析</strong>
+        </div>
+        <p class="ai-main-text"><strong>${escHtml(d.headline || d.raw_text || "")}</strong></p>
+        <div class="macro-4-grid">
+          ${cardHtml("📊", "① ファンダメンタル分析", d.fundamental)}
+          ${cardHtml("🏭", "② 業界の状況・構造変化", d.industry)}
+          ${cardHtml("💹", "③ 経済指標（金利・為替・景気）", d.economy)}
+          ${cardHtml("🏛", "④ 政治的・社会的要因", d.political_social)}
+        </div>
+        ${events.length ? `<div class="ai-trigger-line">🗓 <strong>今後3〜6か月の重要監視イベント:</strong> ${events.map((e) => `<span class="fav-tag-pill">${escHtml(e)}</span>`).join(" ")}</div>` : ""}
+        ${renderAiCostFoot(res.call_usage)}
+      `;
       loadAiUsage();
     } catch (err) {
       out.innerHTML = `<div class="api-test-msg err">${escHtml(err.message)}</div>`;

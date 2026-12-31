@@ -3013,3 +3013,100 @@ body {
   color: var(--ink-primary);
   line-height: 1.45;
 }
+
+
+/* Split SMA dots, Help bar, Guide box, Top-Down Policy & Wall St Ratings */
+.tc-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.tc-help-bar {
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  background: rgba(99, 102, 241, 0.07);
+  border: 1px solid rgba(99, 102, 241, 0.25);
+  font-size: 0.78rem;
+  color: var(--ink-primary);
+}
+.tc-guide-box {
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+.tc-guide-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+@media (max-width: 760px) {
+  .tc-guide-grid { grid-template-columns: 1fr; }
+}
+.topdown-themes-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 10px;
+}
+@media (max-width: 960px) {
+  .topdown-themes-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 640px) {
+  .topdown-themes-grid { grid-template-columns: 1fr; }
+}
+.topdown-theme-card {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+}
+.td-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.86rem;
+}
+.td-hint {
+  font-size: 0.76rem;
+  color: var(--ink-secondary);
+  margin: 5px 0 8px;
+  line-height: 1.45;
+}
+.td-stocks-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.td-stock-btn {
+  font-size: 0.73rem;
+  padding: 3px 8px;
+}
+.td-event-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.td-event-stocks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.wallst-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

@@ -523,32 +523,97 @@ async def get_technical_chart_data(symbol: str, force_refresh: bool = False) -> 
     if not daily_3y:
         raise ValueError(f"銘柄「{sym}」の詳細OHLCVデータを取得できませんでした。")
 
+    def _extract_cross_markers_and_gaps(
+        candles: List[Dict[str, Any]],
+        ind: Dict[str, Any],
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        n = len(candles)
+        markers: List[Dict[str, Any]] = []
+        s5, s25, s75, s200 = ind["sma5"], ind["sma25"], ind["sma75"], ind["sma200"]
+        pairs = [
+            (s5, s25, "5x25", "短期GC(5×25)", "短期DC(5×25)"),
+            (s25, s75, "25x75", "中期GC(25×75)", "中期DC(25×75)"),
+            (s75, s200, "75x200", "長期GC(75×200)", "長期DC(75×200)"),
+        ]
+        for k in range(1, n):
+            for fast, slow, pcode, gc_lbl, dc_lbl in pairs:
+                if fast[k] is not None and slow[k] is not None and fast[k - 1] is not None and slow[k - 1] is not None:
+                    if fast[k - 1] <= slow[k - 1] and fast[k] > slow[k]:
+                        markers.append({
+                            "idx": k,
+                            "price": round((fast[k] + slow[k]) / 2.0, 4),
+                            "type": "GC",
+                            "pair": pcode,
+                            "label": gc_lbl,
+                            "date": candles[k]["date"],
+                        })
+                    elif fast[k - 1] >= slow[k - 1] and fast[k] < slow[k]:
+                        markers.append({
+                            "idx": k,
+                            "price": round((fast[k] + slow[k]) / 2.0, 4),
+                            "type": "DC",
+                            "pair": pcode,
+                            "label": dc_lbl,
+                            "date": candles[k]["date"],
+                        })
+        gaps: List[Dict[str, Any]] = []
+        for k in range(max(1, n - 30), n):
+            prev_h, prev_l = candles[k - 1]["high"], candles[k - 1]["low"]
+            cur_h, cur_l = candles[k]["high"], candles[k]["low"]
+            if cur_l > prev_h * 1.012:
+                gaps.append({"idx": k, "date": candles[k]["date"], "type": "gap_up", "label": "上窓（ギャップアップ）", "low": prev_h, "high": cur_l})
+            elif cur_h < prev_l * 0.988:
+                gaps.append({"idx": k, "date": candles[k]["date"], "type": "gap_down", "label": "下窓（ギャップダウン）", "low": cur_h, "high": prev_l})
+        return markers[-8:], gaps[-4:]
+
     # Build requested 6 timeframes (compute indicators on full history then slice cleanly for accurate MAs!)
     def _slice_from_full(full_candles: List[Dict[str, Any]], bars: int, label: str) -> Dict[str, Any]:
         full_analyzed = _analyze_slice(full_candles, label)
         if len(full_candles) <= bars:
-            return full_analyzed
-        offset = len(full_candles) - bars
-        sliced_candles = full_candles[offset:]
-        ind = full_analyzed["indicators"]
-        sliced_ind = {
-            "sma5": ind["sma5"][offset:],
-            "sma25": ind["sma25"][offset:],
-            "sma75": ind["sma75"][offset:],
-            "sma200": ind["sma200"][offset:],
-            "ema12": ind["ema12"][offset:],
-            "ema26": ind["ema26"][offset:],
-            "bb": {k: v[offset:] for k, v in ind["bb"].items()},
-            "atr14": ind["atr14"][offset:],
-            "rsi14": ind["rsi14"][offset:],
-            "macd": {k: v[offset:] for k, v in ind["macd"].items()},
-            "ichimoku": {k: v[offset:] for k, v in ind["ichimoku"].items()},
-        }
+            sliced_candles = full_candles
+            sliced_ind = full_analyzed["indicators"]
+        else:
+            offset = len(full_candles) - bars
+            sliced_candles = full_candles[offset:]
+            ind = full_analyzed["indicators"]
+            sliced_ind = {
+                "sma5": ind["sma5"][offset:],
+                "sma25": ind["sma25"][offset:],
+                "sma75": ind["sma75"][offset:],
+                "sma200": ind["sma200"][offset:],
+                "ema12": ind["ema12"][offset:],
+                "ema26": ind["ema26"][offset:],
+                "bb": {k: v[offset:] for k, v in ind["bb"].items()},
+                "atr14": ind["atr14"][offset:],
+                "rsi14": ind["rsi14"][offset:],
+                "macd": {k: v[offset:] for k, v in ind["macd"].items()},
+                "ichimoku": {k: v[offset:] for k, v in ind["ichimoku"].items()},
+            }
         # Re-run local pivots/patterns/return on the visible window so support/resistance/fib match visible chart!
         local_meta = _analyze_slice(sliced_candles, label)["summary"]
+        cross_markers, gaps = _extract_cross_markers_and_gaps(sliced_candles, sliced_ind)
+        vols = [c.get("volume") or 0 for c in sliced_candles]
+        v5 = sum(vols[-5:]) / max(1, min(5, len(vols)))
+        v20 = sum(vols[-20:]) / max(1, min(20, len(vols)))
+        vol_ratio = round(v5 / v20, 2) if v20 > 0 else None
+
         local_meta["rsi14"] = sliced_ind["rsi14"][-1]
         local_meta["atr14"] = _round_opt(sliced_ind["atr14"][-1], 2)
         local_meta["bb_bandwidth_pct"] = sliced_ind["bb"]["bandwidth_pct"][-1]
+        local_meta["macd_latest"] = {
+            "macd": _round_opt(sliced_ind["macd"]["macd"][-1], 2),
+            "signal": _round_opt(sliced_ind["macd"]["signal"][-1], 2),
+            "hist": _round_opt(sliced_ind["macd"]["hist"][-1], 2),
+        }
+        local_meta["sma_latest"] = {
+            "sma5": _round_opt(sliced_ind["sma5"][-1], 2),
+            "sma25": _round_opt(sliced_ind["sma25"][-1], 2),
+            "sma75": _round_opt(sliced_ind["sma75"][-1], 2),
+            "sma200": _round_opt(sliced_ind["sma200"][-1], 2),
+        }
+        local_meta["volume_ratio_5v20"] = vol_ratio
+        local_meta["cross_markers"] = cross_markers
+        local_meta["gaps"] = gaps
         return {
             "label": label,
             "count": len(sliced_candles),

@@ -39,11 +39,13 @@ from .gemini_service import (
     GEMINI_PRICING_USD_PER_1M,
     generate_ai_chart_analysis,
     generate_ai_macro_fundamental,
+    generate_ai_topdown_analysis,
     generate_ir_summary,
     generate_news_digest,
     generate_portfolio_review,
     generate_shikiho_comment,
 )
+from .market_intelligence import get_topdown_policy_feed, get_wallst_ratings_feed
 from .technical_engine import get_technical_chart_data
 from .jpx_market_data import get_major_indices_ohlc, get_market_overview, get_stock_jpx_context
 from .market_catalog import get_catalog_entry, get_jpx_master_info, refresh_jpx_master, resolve_query_to_symbol, search_stocks
@@ -245,9 +247,21 @@ async def api_me(user: AuthUser = Depends(get_current_user_allow_unapproved)) ->
 
 
 @app.get("/api/market-overview")
-async def api_market_overview(user: AuthUser = Depends(require_allowed_user)) -> Dict[str, Any]:
-    """Cached JPX official market overview (TSE calendar, indices OHLC, investor flows, margin, shorts, earnings)."""
-    return await get_market_overview()
+async def api_market_overview(
+    refresh: bool = Query(False),
+    user: AuthUser = Depends(require_allowed_user),
+) -> Dict[str, Any]:
+    """Cached JPX official market overview + Top-Down Policy feed + Wall St Bank Ratings."""
+    ov, td, rt = await asyncio.gather(
+        get_market_overview(),
+        get_topdown_policy_feed(force_refresh=refresh),
+        get_wallst_ratings_feed(force_refresh=refresh),
+        return_exceptions=True,
+    )
+    out = dict(ov) if isinstance(ov, dict) else {}
+    out["topdown_policy"] = td if isinstance(td, dict) else {"events": [], "themes": []}
+    out["wallst_ratings"] = rt if isinstance(rt, dict) else {"items": [], "firms": []}
+    return out
 
 
 @app.get("/api/markets")
@@ -721,6 +735,7 @@ class AiChartAnalysisRequest(BaseModel):
     name: str
     currency: str = "JPY"
     active_tf: str = "3m"
+    model_override: Optional[str] = None
 
 
 class AiMacroFundamentalRequest(BaseModel):
@@ -728,12 +743,17 @@ class AiMacroFundamentalRequest(BaseModel):
     context: Dict[str, Any]
 
 
+class AiTopdownRequest(BaseModel):
+    model_override: Optional[str] = None
+
+
 @app.post("/api/ai/chart-analysis")
 async def api_ai_chart_analysis(
     req: AiChartAnalysisRequest,
     user: AuthUser = Depends(require_allowed_user),
 ) -> Dict[str, Any]:
-    api_key, model, usd_jpy = _resolve_ai_runtime(user, "enable_chart_analysis")
+    api_key, default_model, usd_jpy = _resolve_ai_runtime(user, "enable_chart_analysis")
+    eff_model = (req.model_override or "").strip() or default_model
     try:
         tech_data = await get_technical_chart_data(req.symbol)
         tf_summaries = {
@@ -745,7 +765,7 @@ async def api_ai_chart_analysis(
             for k, v in (tech_data.get("timeframes") or {}).items()
         }
         result, call_usage = await generate_ai_chart_analysis(
-            api_key, model, req.symbol, req.name, req.currency, req.active_tf, tf_summaries
+            api_key, eff_model, req.symbol, req.name, req.currency, req.active_tf, tf_summaries
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -753,6 +773,34 @@ async def api_ai_chart_analysis(
         user,
         feature="chart_analysis",
         symbol=req.symbol.upper(),
+        model=call_usage["model"],
+        input_tokens=call_usage["input_tokens"],
+        output_tokens=call_usage["output_tokens"],
+        cost_usd=call_usage["cost_usd"],
+    )
+    call_usage["cost_jpy"] = round(call_usage["cost_usd"] * usd_jpy, 2)
+    return {"ok": True, "result": result, "call_usage": call_usage, "total_usage": total_usage}
+
+
+@app.post("/api/ai/topdown-analysis")
+async def api_ai_topdown_analysis(
+    req: AiTopdownRequest,
+    user: AuthUser = Depends(require_allowed_user),
+) -> Dict[str, Any]:
+    api_key, default_model, usd_jpy = _resolve_ai_runtime(user, "enable_macro_fundamental")
+    eff_model = (req.model_override or "").strip() or default_model
+    try:
+        td = await get_topdown_policy_feed()
+        events = td.get("events") or []
+        if not events:
+            raise ValueError("分析対象の要人・政策ニュースが取得できませんでした。")
+        result, call_usage = await generate_ai_topdown_analysis(api_key, eff_model, events)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    total_usage = record_user_ai_usage(
+        user,
+        feature="macro_fundamental",
+        symbol="TOPDOWN",
         model=call_usage["model"],
         input_tokens=call_usage["input_tokens"],
         output_tokens=call_usage["output_tokens"],

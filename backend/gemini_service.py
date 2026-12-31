@@ -362,18 +362,27 @@ async def generate_ai_chart_analysis(
     active_tf: str,
     tf_summaries: Dict[str, Any],
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """Feature 5: AI multi-timeframe technical chart analysis + AI-drawn support/resistance/neckline/trendlines."""
+    """Feature 5: AI multi-timeframe technical chart analysis + AI lines + 6-horizon future forecast."""
     sys_prompt = (
         "あなたはプロフェッショナルなテクニカルアナリストです。"
-        "与えられた6つの時間軸（2週間・1か月・3か月・6か月・日足(1年)・週足(3年)）のテクニカル指標、"
+        "与えられた6つの時間軸（2週間・1か月・3か月・6か月・日足(1年)・週足(3年)）のトレンド、出来高比率、RSI、MACD、"
         "ゴールデンクロス/デッドクロス、ローソク足パターン（大陽線/丸坊主/カラカサ/トンカチ/包み線/毛抜き/三兵/明星など）、"
-        "チャートパターン（ダブルトップ/ボトム・トライアングル・ウェッジ・レクタングル）、サポート/レジスタンス/ネックライン候補を分析し、"
-        "日本語JSONで返してください。投資助言（売買の断定）は避け、客観的なテクニカル状況と価格帯の目安として記述してください。\n"
+        "チャートパターン（ダブルトップ/ボトム・トライアングル・ウェッジ・レクタングル・窓開け）、サポート/レジスタンス/ネックライン候補を総合的に分析し、"
+        "日本語JSONで返してください。さらに未来の値動きシナリオとして【翌日・3日後・5日後(SMA5)・25日後(SMA25)・75日後(SMA75)・200日後(SMA200)】の6期間の方向性と予想価格目安を算出してください。"
+        "売買の断定は避け、テクニカル上の客観的シナリオ・目安として記述してください。\n"
         '出力JSONスキーマ: {'
         '"overall_trend": "総合トレンド判定（例：中長期上昇トレンド・短期押し目圏）", '
         '"trend_bias": "bullish|bearish|neutral", '
-        '"summary": "全体テクニカル総評（2〜3文）", '
+        '"summary": "トレンド・出来高・RSI・MACDを統合した全体テクニカル総評（2〜3文）", '
         '"timeframe_table": [{"tf": "2w|1m|3m|6m|1d|1w", "label": "表示名", "trend": "上昇|下降|レンジ", "signal": "主要シグナル（GC/DC/パターン等）", "note": "一言解説"}], '
+        '"price_forecasts": ['
+        '  {"horizon": "1d", "label": "翌日 (1営業日)", "direction": "up|down|flat", "confidence": "高|中|低", "target_price": 数値, "range_low": 数値, "range_high": 数値, "reason": "トレンド・出来高・RSI・MACDからの根拠(1文)"},'
+        '  {"horizon": "3d", "label": "3日後", "direction": "up|down|flat", "confidence": "高|中|低", "target_price": 数値, "range_low": 数値, "range_high": 数値, "reason": "根拠"},'
+        '  {"horizon": "5d", "label": "5日後 (SMA5)", "direction": "up|down|flat", "confidence": "高|中|低", "target_price": 数値, "range_low": 数値, "range_high": 数値, "reason": "根拠"},'
+        '  {"horizon": "25d", "label": "25日後 (SMA25)", "direction": "up|down|flat", "confidence": "高|中|低", "target_price": 数値, "range_low": 数値, "range_high": 数値, "reason": "根拠"},'
+        '  {"horizon": "75d", "label": "75日後 (SMA75)", "direction": "up|down|flat", "confidence": "高|中|低", "target_price": 数値, "range_low": 数値, "range_high": 数値, "reason": "根拠"},'
+        '  {"horizon": "200d", "label": "200日後 (SMA200)", "direction": "up|down|flat", "confidence": "高|中|低", "target_price": 数値, "range_low": 数値, "range_high": 数値, "reason": "根拠"}'
+        '], '
         '"key_patterns": ["検知された重要ローソク足/チャートパターン解説1", "解説2"], '
         '"ai_lines": [{"type": "support|resistance|neckline|trendline", "label": "短いライン名(例: AIサポート 2,450)", "price_start": 数値, "price_end": 数値, "reason": "このラインを引いた根拠"}], '
         '"watch_levels": {"breakout_up": "上抜け注目水準", "support_hold": "下値支持・押し目水準", "invalidation": "トレンド崩れ警戒水準"}'
@@ -381,9 +390,33 @@ async def generate_ai_chart_analysis(
     )
     user_text = (
         f"銘柄: {name} ({symbol}, 通貨: {currency})\n"
-        f"現在表示中の時間軸: {active_tf}（ai_linesはこの時間軸の価格レンジに収まる実価格の数値で最大4本提案してください）\n"
+        f"現在表示中の時間軸: {active_tf}（ai_linesおよびprice_forecastsは現在株価に整合する実価格の数値で出力してください）\n"
         f"各時間軸テクニカルサマリー:\n{json.dumps(tf_summaries, ensure_ascii=False)}"
     )
+    return await _call_gemini_json(api_key, model, sys_prompt, [{"text": user_text}])
+
+
+async def generate_ai_topdown_analysis(
+    api_key: str,
+    model: str,
+    events: List[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """AI Top-Down Policy / Central Bank / Leader Actions -> Sector & Stock Playbook."""
+    sys_prompt = (
+        "あなたはグローバル・マクロのトップダウン・ストラテジストです。"
+        "与えられた最新ニュース（各国大統領・首相・財務大臣・日銀・FRBの発言や大統領令・政策動向）から、"
+        "株式市場で注目される政策テーマを最大4つ抽出し、それぞれ恩恵を受けやすい日本株・米国株（具体的なティッカー例）と逆風セクターを日本語JSONで整理してください。"
+        "売買の断定は避け、政策と業績の因果関係として解説してください。\n"
+        '出力JSONスキーマ: {'
+        '"macro_headline": "現在のグローバル政策・金融環境の全体像（2文）", '
+        '"policy_plays": ['
+        '  {"theme": "政策・要人テーマ名", "trigger": "きっかけとなった発言・政策（1文）", "impact_direction": "追い風|警戒|両面", "beneficiary_sectors": "恩恵セクター", "stocks": [{"symbol": "7011.TまたはNVDA等", "name": "企業名", "reason": "関連理由(短文)"}]}'
+        '], '
+        '"risk_note": "今後の重要政治・金融イベントの注意点（1〜2文）"'
+        '}'
+    )
+    compact = [{"title": e.get("title"), "published_at": e.get("published_at"), "theme": e.get("theme_name")} for e in (events or [])[:16]]
+    user_text = f"最新の要人発言・政策・中央銀行ニュース:\n{json.dumps(compact, ensure_ascii=False)}"
     return await _call_gemini_json(api_key, model, sys_prompt, [{"text": user_text}])
 
 

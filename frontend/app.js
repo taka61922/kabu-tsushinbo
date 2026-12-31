@@ -948,8 +948,20 @@
             <h2 class="section-title">詳細テクニカルチャート（トレンド・ボラ・直線・フィボナッチ）</h2>
             <p class="section-sub">2週間〜週足(3年)の切替、SMA/EMA/一目均衡表/ボリンジャー/RSI/MACD/ATR、直線・水平線・リトレースメント・ファン・アーク描画に対応。</p>
           </div>
-          <div class="panel-actions">
-            ${getAiConfig().enabled && getAiConfig().enable_chart_analysis ? `<button id="btn-ai-chart-analysis" class="btn-primary" type="button">✨ ⑤ AIチャート分析（全6時間軸＋ライン自動描画）</button>` : ""}
+          <div class="panel-actions" style="flex-wrap:wrap;">
+            ${(() => {
+              const ai = getAiConfig();
+              if (!(ai.enabled && ai.enable_chart_analysis)) return "";
+              const m = ai.model || "gemini-3.5-flash-lite";
+              return `
+                <select id="ai-chart-model-select" class="select-compact" title="AIチャート分析に使用するモデルを選択">
+                  <option value="gemini-3.5-flash-lite" ${m === "gemini-3.5-flash-lite" ? "selected" : ""}>Flash-Lite (最安)</option>
+                  <option value="gemini-3.5-flash" ${m === "gemini-3.5-flash" ? "selected" : ""}>Flash (標準)</option>
+                  <option value="gemini-3.5-pro" ${m === "gemini-3.5-pro" ? "selected" : ""}>Pro (高精度)</option>
+                </select>
+                <button id="btn-ai-chart-analysis" class="btn-primary" type="button">✨ ⑤ AIチャート分析（6時間軸＋未来6期間予想）</button>
+              `;
+            })()}
           </div>
         </div>
         <div id="tech-chart-mount" class="tc-mount-wrap">
@@ -1606,9 +1618,244 @@
           </div>
         </section>
       </div>
+
+      <!-- 4. Top-Down Approach: Leader / Central Bank / Policy -> Theme & Related Stocks -->
+      ${(() => {
+        const td = ov.topdown_policy || { events: [], themes: [] };
+        const themes = td.themes || [];
+        const events = td.events || [];
+        const ai = getAiConfig();
+        const m = ai.model || "gemini-3.5-flash-lite";
+        return `
+          <section class="panel-card" style="margin-top:18px;">
+            <div class="panel-head-row" style="margin-bottom:10px;">
+              <div>
+                <span class="section-kicker">TOP-DOWN MACRO &amp; POLICY APPROACH (${escHtml(td.as_of || "3時間キャッシュ")})</span>
+                <h2 class="section-title">🏛 トップダウンアプローチ（要人発言・大統領令・日銀・政策 → 恩恵銘柄）</h2>
+                <p class="section-sub">各国の大統領・首相・財務大臣・日銀・FRBの発言や政策ニュースから注目テーマを抽出し、関連銘柄をワンクリックで通信簿分析できます。</p>
+              </div>
+              <div class="panel-actions" style="flex-wrap:wrap;">
+                ${ai.enabled && ai.enable_macro_fundamental ? `
+                  <select id="ai-topdown-model-select" class="select-compact" title="AIトップダウン分析モデル">
+                    <option value="gemini-3.5-flash-lite" ${m === "gemini-3.5-flash-lite" ? "selected" : ""}>Flash-Lite</option>
+                    <option value="gemini-3.5-flash" ${m === "gemini-3.5-flash" ? "selected" : ""}>Flash</option>
+                    <option value="gemini-3.5-pro" ${m === "gemini-3.5-pro" ? "selected" : ""}>Pro</option>
+                  </select>
+                  <button id="btn-ai-topdown" class="btn-primary" type="button">✨ AIトップダウン深掘り</button>
+                ` : ""}
+              </div>
+            </div>
+
+            <div id="ai-topdown-result" class="ai-result-box hidden"></div>
+
+            <div class="topdown-themes-grid">
+              ${themes
+                .map(
+                  (th) => `
+                <div class="topdown-theme-card">
+                  <div class="td-head">
+                    <strong>${escHtml(th.name)}</strong>
+                    <span class="cat-pill">関連ニュース ${th.news_count || 0}件</span>
+                  </div>
+                  <p class="td-hint">${escHtml(th.impact_hint || "")}</p>
+                  <div class="td-stocks-row">
+                    ${(th.stocks || [])
+                      .map((st) => `<button class="quick-chip td-stock-btn" data-market-open="${escHtml(st.symbol)}" type="button">${escHtml(st.name)} <small class="mono">${escHtml(st.symbol)}</small></button>`)
+                      .join("")}
+                  </div>
+                </div>
+              `
+                )
+                .join("")}
+            </div>
+
+            ${
+              events.length
+                ? `<div style="margin-top:14px;">
+                    <div style="font-size:0.8rem;font-weight:700;color:var(--ink-muted);margin-bottom:6px;">📰 直近の要人発言・大統領令・中央銀行ニュース</div>
+                    <div class="news-list">
+                      ${events
+                        .slice(0, 10)
+                        .map(
+                          (ev) => `
+                        <div class="td-event-row">
+                          <div style="flex:1;">
+                            <a href="${escHtml(ev.url)}" target="_blank" rel="noopener noreferrer" class="news-title" style="display:block;color:var(--ink-primary);text-decoration:none;">${escHtml(ev.title)}</a>
+                            <div class="news-meta" style="margin-top:3px;">
+                              <span class="cat-pill">${escHtml(ev.theme_name)}</span>
+                              <span>${escHtml(ev.source)}</span>
+                              <span class="mono">${escHtml(ev.published_at)}</span>
+                            </div>
+                          </div>
+                          <div class="td-event-stocks">
+                            ${(ev.related_stocks || [])
+                              .slice(0, 3)
+                              .map((st) => `<button class="btn-mini" data-market-open="${escHtml(st.symbol)}" type="button">${escHtml(st.name)}</button>`)
+                              .join("")}
+                          </div>
+                        </div>
+                      `
+                        )
+                        .join("")}
+                    </div>
+                  </div>`
+                : ""
+            }
+          </section>
+        `;
+      })()}
+
+      <!-- 5. Major Global Investment Banks Analyst Ratings Feed -->
+      ${(() => {
+        const rt = ov.wallst_ratings || { items: [], firms: [] };
+        const firms = rt.firms || [];
+        return `
+          <section class="panel-card" style="margin-top:18px;">
+            <div class="panel-head-row" style="margin-bottom:10px;">
+              <div>
+                <span class="section-kicker">GLOBAL INVESTMENT BANK RATINGS (${escHtml(rt.as_of || "3時間キャッシュ")})</span>
+                <h2 class="section-title">🏦 大手外資系証券 レーティング・買い／売り推奨一覧</h2>
+                <p class="section-sub">モルガン・スタンレー、ゴールドマン・サックス、J.P.モルガン、バンク・オブ・アメリカ、シティグループの最新格上げ・格下げ・目標株価ニュース（3時間キャッシュ）。</p>
+              </div>
+            </div>
+
+            <div class="wallst-filter-row">
+              <select id="wallst-firm-filter" class="select-compact">
+                <option value="ALL">すべての外資系証券（5社）</option>
+                ${firms.map((f) => `<option value="${escHtml(f)}">${escHtml(f)}</option>`).join("")}
+              </select>
+              <select id="wallst-action-filter" class="select-compact">
+                <option value="ALL">すべての判定</option>
+                <option value="buy">▲ 買い推奨・格上げのみ</option>
+                <option value="sell">▼ 売り・格下げのみ</option>
+                <option value="neutral">・ 目標株価・継続</option>
+              </select>
+              <span id="wallst-count-label" style="font-size:0.78rem;color:var(--ink-muted);margin-left:auto;"></span>
+            </div>
+
+            <div id="wallst-ratings-table-wrap" style="overflow-x:auto;margin-top:10px;"></div>
+          </section>
+        `;
+      })()}
     `;
 
     $("refresh-market-btn")?.addEventListener("click", () => loadMarketOverview(true));
+
+    // Render filterable Wall St ratings table
+    const renderWallStTable = () => {
+      const wrap = $("wallst-ratings-table-wrap");
+      if (!wrap) return;
+      const allItems = (ov.wallst_ratings && ov.wallst_ratings.items) || [];
+      const fFirm = $("wallst-firm-filter")?.value || "ALL";
+      const fAct = $("wallst-action-filter")?.value || "ALL";
+      const filtered = allItems.filter((it) => {
+        if (fFirm !== "ALL" && it.firm !== fFirm) return false;
+        if (fAct !== "ALL" && it.action !== fAct) return false;
+        return true;
+      });
+      if ($("wallst-count-label")) {
+        $("wallst-count-label").textContent = `表示: ${filtered.length} / ${allItems.length}件`;
+      }
+      if (!filtered.length) {
+        wrap.innerHTML = `<p style="color:var(--ink-muted);font-size:0.84rem;">該当する外資系証券レーティング記事はありません。</p>`;
+        return;
+      }
+      wrap.innerHTML = `
+        <table class="data-table" style="font-size:0.82rem;">
+          <thead>
+            <tr>
+              <th style="width:155px;">証券会社</th>
+              <th style="width:110px;">判定</th>
+              <th style="width:110px;">銘柄</th>
+              <th>ニュース見出し（クリックで元記事）</th>
+              <th style="width:115px;">日時</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered
+              .map(
+                (it) => `
+              <tr>
+                <td><strong>${escHtml(it.firm)}</strong></td>
+                <td><span class="tc-pat-badge bias-${it.action === "buy" ? "bullish" : it.action === "sell" ? "bearish" : "neutral"}">${escHtml(it.action_label)}</span></td>
+                <td>
+                  ${
+                    it.symbol
+                      ? `<button class="btn-mini" data-market-open="${escHtml(it.symbol)}" type="button" style="font-weight:700;">${escHtml(it.symbol)} 分析</button>`
+                      : `<span style="color:var(--ink-muted);font-size:0.75rem;">記事参照</span>`
+                  }
+                </td>
+                <td><a href="${escHtml(it.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--ink-primary);text-decoration:none;">${escHtml(it.title)}</a></td>
+                <td class="mono" style="font-size:0.74rem;color:var(--ink-muted);">${escHtml(it.published_at)}</td>
+              </tr>
+            `
+              )
+              .join("")}
+          </tbody>
+        </table>
+      `;
+      wrap.querySelectorAll("[data-market-open]").forEach((btn) => {
+        btn.addEventListener("click", () => loadStockReport(btn.dataset.marketOpen));
+      });
+    };
+    renderWallStTable();
+    $("wallst-firm-filter")?.addEventListener("change", renderWallStTable);
+    $("wallst-action-filter")?.addEventListener("change", renderWallStTable);
+
+    // AI Top-Down Deep Dive button
+    $("btn-ai-topdown")?.addEventListener("click", async () => {
+      const out = $("ai-topdown-result");
+      if (!out) return;
+      const modelOverride = $("ai-topdown-model-select")?.value || "";
+      out.classList.remove("hidden");
+      out.innerHTML = `<div class="ai-loading">✨ Gemini AI が最新の要人発言・政策・中央銀行ニュースからトップダウン恩恵銘柄を抽出中...</div>`;
+      try {
+        const res = await apiJson("/api/ai/topdown-analysis", {
+          method: "POST",
+          body: JSON.stringify({ model_override: modelOverride || null }),
+        });
+        const d = res.result || {};
+        const plays = Array.isArray(d.policy_plays) ? d.policy_plays : [];
+        out.innerHTML = `
+          <div class="ai-res-head">
+            <strong>✨ AI トップダウン政策・マクロ分析</strong>
+            <button class="btn-mini" id="close-ai-td-btn" type="button">✕ 閉じる</button>
+          </div>
+          <p class="ai-main-text"><strong>${escHtml(d.macro_headline || d.raw_text || "")}</strong></p>
+          <div class="macro-4-grid">
+            ${plays
+              .map(
+                (p) => `
+              <div class="macro-card">
+                <div class="macro-card-head">
+                  <strong>🏛 ${escHtml(p.theme)}</strong>
+                  <span class="cat-pill">${escHtml(p.impact_direction || "")}</span>
+                </div>
+                <p class="macro-card-sum">${escHtml(p.trigger || "")}</p>
+                <div style="font-size:0.76rem;color:var(--ink-muted);margin-bottom:6px;">注目セクター: <strong>${escHtml(p.beneficiary_sectors || "")}</strong></div>
+                <div class="td-stocks-row">
+                  ${(p.stocks || [])
+                    .map((st) => `<button class="quick-chip td-stock-btn" data-ai-td-open="${escHtml(st.symbol)}" type="button" title="${escHtml(st.reason || "")}">${escHtml(st.name)} <small class="mono">${escHtml(st.symbol)}</small></button>`)
+                    .join("")}
+                </div>
+              </div>
+            `
+              )
+              .join("")}
+          </div>
+          ${d.risk_note ? `<div class="ai-trigger-line">⚠ <strong>今後の政治・金融イベント注意点:</strong> ${escHtml(d.risk_note)}</div>` : ""}
+          ${renderAiCostFoot(res.call_usage)}
+        `;
+        $("close-ai-td-btn")?.addEventListener("click", () => out.classList.add("hidden"));
+        out.querySelectorAll("[data-ai-td-open]").forEach((btn) => {
+          btn.addEventListener("click", () => loadStockReport(btn.dataset.aiTdOpen));
+        });
+        loadAiUsage();
+      } catch (err) {
+        out.innerHTML = `<div class="api-test-msg err">${escHtml(err.message)}</div>`;
+      }
+    });
+
     el.querySelectorAll("[data-market-open]").forEach((row) => {
       row.addEventListener("click", () => loadStockReport(row.dataset.marketOpen));
     });
@@ -2623,8 +2870,9 @@
     const out = $("ai-chart-result");
     if (!out) return;
     const activeTf = _activeTechChartCtrl ? _activeTechChartCtrl.getTimeframe() : "3m";
+    const modelOverride = $("ai-chart-model-select")?.value || "";
     out.classList.remove("hidden");
-    out.innerHTML = `<div class="ai-loading">✨ Gemini AI が全6時間軸（2週間・1か月・3か月・6か月・日足・週足）のテクニカルと重要ラインを分析中...</div>`;
+    out.innerHTML = `<div class="ai-loading">✨ Gemini AI (${escHtml(modelOverride || getAiConfig().model)}) が全6時間軸＋未来6期間（翌日〜200日）を分析中...</div>`;
     try {
       const res = await apiJson("/api/ai/chart-analysis", {
         method: "POST",
@@ -2633,29 +2881,81 @@
           name: r.name,
           currency: r.currency,
           active_tf: activeTf,
+          model_override: modelOverride || null,
         }),
       });
       const d = res.result || {};
       const tfRows = Array.isArray(d.timeframe_table) ? d.timeframe_table : [];
+      const forecasts = Array.isArray(d.price_forecasts) ? d.price_forecasts : [];
       const aiLines = Array.isArray(d.ai_lines) ? d.ai_lines : [];
       const keyPats = Array.isArray(d.key_patterns) ? d.key_patterns : [];
       const wl = d.watch_levels || {};
 
-      // Overlay AI-determined lines directly onto the interactive technical chart!
-      if (_activeTechChartCtrl && aiLines.length) {
-        _activeTechChartCtrl.setAiLines(aiLines);
+      // Overlay AI lines AND 6-horizon future trajectory onto the live interactive chart!
+      if (_activeTechChartCtrl) {
+        if (_activeTechChartCtrl.setAiOverlay) {
+          _activeTechChartCtrl.setAiOverlay(aiLines, forecasts);
+        } else if (aiLines.length) {
+          _activeTechChartCtrl.setAiLines(aiLines);
+        }
       }
+
+      const dirBadge = (dir) =>
+        dir === "up"
+          ? `<span class="tc-pat-badge bias-bullish">▲ 上昇予想</span>`
+          : dir === "down"
+            ? `<span class="tc-pat-badge bias-bearish">▼ 下落予想</span>`
+            : `<span class="tc-pat-badge bias-neutral">▶ 横ばい・レンジ</span>`;
 
       out.innerHTML = `
         <div class="ai-res-head">
-          <strong>✨ ⑤ AI チャート分析（全6時間軸 ＋ チャート上へライン自動描画済）</strong>
+          <strong>✨ ⑤ AI チャート分析（全6時間軸 ＋ 未来予想＆AIライン描画済）</strong>
           <span class="tc-pat-badge bias-${d.trend_bias === "bullish" ? "bullish" : d.trend_bias === "bearish" ? "bearish" : "neutral"}">${escHtml(d.overall_trend || "—")}</span>
         </div>
         <p class="ai-main-text">${escHtml(d.summary || d.raw_text || "")}</p>
 
         ${
+          forecasts.length
+            ? `<div style="margin:10px 0;">
+                <div style="font-size:0.8rem;font-weight:700;color:var(--accent-indigo);margin-bottom:4px;">🔮 未来6期間 AI方向性＆価格帯予想（トレンド・出来高・RSI・MACD総合判定）</div>
+                <div style="overflow-x:auto;">
+                  <table class="data-table" style="font-size:0.8rem;">
+                    <thead>
+                      <tr>
+                        <th>期間（SMA対応）</th>
+                        <th>方向性</th>
+                        <th class="num">予想目安価格</th>
+                        <th class="num">想定レンジ</th>
+                        <th>確度</th>
+                        <th>テクニカル根拠</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${forecasts
+                        .map(
+                          (f) => `
+                        <tr>
+                          <td><strong>${escHtml(f.label || f.horizon)}</strong></td>
+                          <td>${dirBadge(f.direction)}</td>
+                          <td class="num mono"><strong>${fmtPrice(f.target_price, r.currency_symbol, r.currency)}</strong></td>
+                          <td class="num mono" style="font-size:0.75rem;">${fmtPrice(f.range_low, r.currency_symbol, r.currency)} 〜 ${fmtPrice(f.range_high, r.currency_symbol, r.currency)}</td>
+                          <td><span class="cat-pill">${escHtml(f.confidence || "中")}</span></td>
+                          <td style="font-size:0.78rem;">${escHtml(f.reason || "")}</td>
+                        </tr>
+                      `
+                        )
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>
+              </div>`
+            : ""
+        }
+
+        ${
           tfRows.length
             ? `<div style="overflow-x:auto;margin:8px 0;">
+                <div style="font-size:0.8rem;font-weight:700;color:var(--ink-muted);margin-bottom:4px;">📊 全6時間軸テクニカル傾向</div>
                 <table class="data-table" style="font-size:0.8rem;">
                   <thead><tr><th>時間軸</th><th>トレンド</th><th>主要シグナル（GC/DC/パターン）</th><th>AI解説</th></tr></thead>
                   <tbody>

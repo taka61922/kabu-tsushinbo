@@ -2816,3 +2816,56 @@ body {
 .ai-kpi-label { font-size: 0.73rem; color: var(--ink-muted); font-weight: 600; }
 .ai-kpi-val { font-size: 1.2rem; color: var(--ink-primary); font-family: var(--font-mono); }
 .ai-kpi-card small { font-size: 0.72rem; color: var(--ink-secondary); }
+
+
+/* Recommended Evaluation Style Banner */
+.rec-preset-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 10px 0 8px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.09), rgba(99, 102, 241, 0.06));
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  font-size: 0.84rem;
+}
+.rec-preset-banner.is-matched {
+  background: rgba(21, 122, 76, 0.07);
+  border-color: rgba(21, 122, 76, 0.35);
+}
+.rec-preset-pill {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #b45309;
+  margin-right: 6px;
+}
+.rec-preset-banner.is-matched .rec-preset-pill {
+  background: #dcfce7;
+  color: #166534;
+}
+.rec-preset-type {
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+}
+.rec-preset-reason {
+  font-size: 0.79rem;
+  color: var(--ink-secondary);
+  margin-top: 3px;
+}
+.btn-rec-switch {
+  background: #d97706;
+  color: #fff;
+  border-color: #d97706;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.btn-rec-switch:hover {
+  opacity: 0.92;
+}

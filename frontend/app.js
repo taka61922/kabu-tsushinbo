@@ -664,6 +664,28 @@
           </div>
         </div>
 
+        ${(() => {
+          const rec = r.recommended_preset || {};
+          if (!rec.id) return "";
+          const curPreset = state.settings?.preset || "balanced";
+          const isMatch = curPreset === rec.id;
+          return `
+            <div class="rec-preset-banner ${isMatch ? "is-matched" : ""}">
+              <div class="rec-preset-main">
+                <span class="rec-preset-pill">${isMatch ? "✓ 最適な見方を適用中" : "💡 この銘柄のおすすめの見方"}</span>
+                <strong>${escHtml(rec.name || rec.short_name)}</strong>
+                <span class="rec-preset-type">（企業タイプ: ${escHtml(rec.company_type || "")}）</span>
+                <div class="rec-preset-reason">${escHtml(rec.reason || "")}</div>
+              </div>
+              ${
+                isMatch
+                  ? ""
+                  : `<button id="btn-apply-rec-preset" data-rec-preset="${escHtml(rec.id)}" class="btn-mini btn-rec-switch" type="button">▶ ${escHtml(rec.short_name || rec.name)}で見直す</button>`
+              }
+            </div>
+          `;
+        })()}
+
         ${snapDiffHtml}
 
         <!-- Sticky Note / Funnel Stage / Snapshot Save Bar -->
@@ -1293,6 +1315,20 @@
     `;
 
     // Wire report action buttons
+    $("btn-apply-rec-preset")?.addEventListener("click", async (e) => {
+      const targetPreset = e.currentTarget.dataset.recPreset;
+      if (!targetPreset) return;
+      try {
+        const res = await apiJson("/api/settings", { method: "PUT", body: JSON.stringify({ preset: targetPreset }) });
+        state.settings = res.settings;
+        if ($("quick-preset-select")) $("quick-preset-select").value = targetPreset;
+        populateSettingsModal();
+        showStatus(`おすすめの評価スタイルへ切り替えて再計算します。`);
+        loadStockReport(r.symbol, false);
+      } catch (err) {
+        showStatus(err.message, "error");
+      }
+    });
     $("btn-toggle-favorite")?.addEventListener("click", () => toggleFavorite(r));
     $("btn-toggle-watchlist")?.addEventListener("click", () => toggleWatchlist(r));
     $("btn-save-memo-snap")?.addEventListener("click", () => saveReportMemoAndSnapshot(r));

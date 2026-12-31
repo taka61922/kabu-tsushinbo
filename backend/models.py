@@ -199,6 +199,7 @@ class ReportCardResponse(BaseModel):
     stock_type: Optional[str] = None
     turnaround_analysis: Dict[str, Any] = Field(default_factory=dict)
     shikiho_sheet: Dict[str, Any] = Field(default_factory=dict)
+    recommended_preset: Dict[str, Any] = Field(default_factory=dict)
 
 
 class WatchlistItem(BaseModel):

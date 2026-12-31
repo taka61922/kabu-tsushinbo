@@ -614,6 +614,7 @@ def compute_report_card(bundle: Dict[str, Any], settings: Dict[str, Any]) -> Dic
 
     # Turnaround (変化点・黒字転換) & Shikiho Check-Order Quick Sheet
     turnaround_analysis, shikiho_sheet = compute_turnaround_and_shikiho(bundle, settings)
+    recommended_preset = compute_recommended_preset(bundle, turnaround_analysis)
 
     # When user selects "turnaround" preset, blend turnaround_score into overall score
     if settings.get("preset") == "turnaround" and turnaround_analysis.get("score", 0) >= 35:
@@ -635,6 +636,7 @@ def compute_report_card(bundle: Dict[str, Any], settings: Dict[str, Any]) -> Dic
         "pillars": pillars,
         "turnaround_analysis": turnaround_analysis,
         "shikiho_sheet": shikiho_sheet,
+        "recommended_preset": recommended_preset,
     }
 
 
@@ -1012,3 +1014,93 @@ def compute_turnaround_and_shikiho(
 
     return turnaround_analysis, shikiho_sheet
 
+
+
+def compute_recommended_preset(
+    bundle: Dict[str, Any],
+    turnaround_analysis: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Recommend the most fitting evaluation style preset for a specific company's stage & characteristics."""
+    info = bundle.get("info") or {}
+    market_label = str(bundle.get("market_label") or "")
+    current_price = float(bundle.get("current_price") or 0.0)
+    t_score = float((turnaround_analysis or {}).get("score") or 0.0)
+
+    div_yield = get_dividend_yield_pct(info, current_price)
+    pbr = _safe_float(info.get("priceToBook"))
+    per = _safe_float(info.get("forwardPE")) or _safe_float(info.get("trailingPE"))
+    rev_g = _safe_float(info.get("revenueGrowth"))
+    rev_g_pct = rev_g * 100.0 if rev_g is not None else None
+    roe = _safe_float(info.get("returnOnEquity"))
+    roe_pct = roe * 100.0 if roe is not None else None
+    trailing_eps = _safe_float(info.get("trailingEps"))
+    forward_eps = _safe_float(info.get("forwardEps"))
+    eps_g_pct = (
+        ((forward_eps - trailing_eps) / abs(trailing_eps)) * 100.0
+        if (trailing_eps is not None and forward_eps is not None and abs(trailing_eps) > 0.01)
+        else None
+    )
+
+    # 1. Turnaround / Change-point stock (黒字転換・急回復)
+    if t_score >= 45:
+        return {
+            "id": "turnaround",
+            "name": "変化点・ターンアラウンド（四季報プロ流）",
+            "short_name": "変化点・ターンアラウンド",
+            "reason": f"変化点スコアが{t_score:.0f}点と高く（黒字転換・業績急回復・構造改革など）、現在の財務水準より『業績の改善幅・変化』を重視する見方が適しています。",
+            "company_type": "変化点・回復局面型",
+        }
+
+    # 2. High-dividend / income stock
+    if div_yield is not None and div_yield >= 3.5 and (rev_g_pct is None or rev_g_pct < 15):
+        return {
+            "id": "dividend",
+            "name": "高配当・インカム重視",
+            "short_name": "高配当重視",
+            "reason": f"配当利回りが {div_yield:.2f}% と高水準のため、成長率よりも『配当の持続性・財務の安全性・割安度』を重視する見方が適しています。",
+            "company_type": "高配当・成熟インカム型",
+        }
+
+    # 3. High-growth / TSE Growth stock
+    is_growth_seg = "グロース" in market_label
+    if (
+        is_growth_seg
+        or (rev_g_pct is not None and rev_g_pct >= 15.0)
+        or (eps_g_pct is not None and eps_g_pct >= 22.0)
+        or (roe_pct is not None and roe_pct >= 20.0 and (pbr is None or pbr >= 2.5))
+    ):
+        reasons = []
+        if is_growth_seg:
+            reasons.append("東証グロース上場")
+        if rev_g_pct is not None and rev_g_pct >= 15.0:
+            reasons.append(f"売上成長率 +{rev_g_pct:.1f}%")
+        if eps_g_pct is not None and eps_g_pct >= 22.0:
+            reasons.append(f"EPS成長予想 +{eps_g_pct:.1f}%")
+        if roe_pct is not None and roe_pct >= 20.0:
+            reasons.append(f"高ROE {roe_pct:.1f}%")
+        return {
+            "id": "growth",
+            "name": "グロース成長重視",
+            "short_name": "グロース重視",
+            "reason": f"{'・'.join(reasons[:2])}の成長企業のため、低PBR・配当よりも『売上・EPSの伸びと稼ぐ効率』を重視する見方が適しています。",
+            "company_type": "高成長・グロース型",
+        }
+
+    # 4. Deep value / low-PBR mature stock
+    if (pbr is not None and 0 < pbr <= 1.2) and (per is None or (0 < per <= 14.5)):
+        return {
+            "id": "value",
+            "name": "バリュー割安重視",
+            "short_name": "バリュー重視",
+            "reason": f"PBR {pbr:.2f}倍{f'・PER {per:.1f}倍' if per else ''}と指標面が割安圏にあるため、資産価値と安全域を重視するバリュー視点が適しています。",
+            "company_type": "割安・バリュー型",
+        }
+
+    # 5. Balanced default
+    return {
+        "id": "balanced",
+        "name": "バランス型（標準）",
+        "short_name": "バランス型",
+        "reason": "業績・財務・指標・変化の偏りが少ない総合型の企業のため、4軸を均等に評価するバランス型が標準的な見方として適しています。",
+        "company_type": "総合・バランス型",
+    }

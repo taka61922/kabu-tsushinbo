@@ -179,6 +179,7 @@ async def build_report_card(
         stock_type=stock_type,
         turnaround_analysis=score_res.get("turnaround_analysis") or {},
         shikiho_sheet=score_res.get("shikiho_sheet") or {},
+        recommended_preset=score_res.get("recommended_preset") or {},
     )
 
 

@@ -2102,7 +2102,10 @@
     if ($("set-ai-f2")) $("set-ai-f2").checked = ai.enable_news_digest !== false;
     if ($("set-ai-f3")) $("set-ai-f3").checked = ai.enable_portfolio_review !== false;
     if ($("set-ai-f4")) $("set-ai-f4").checked = ai.enable_ir_summary !== false;
-    if ($("set-ai-model")) $("set-ai-model").value = ai.model || "gemini-2.5-flash";
+    if ($("set-ai-model")) {
+      const mVal = ai.model && ai.model !== "gemini-2.5-flash" && ai.model !== "gemini-2.0-flash" ? ai.model : "gemini-3.5-flash-lite";
+      $("set-ai-model").value = mVal;
+    }
     if ($("set-ai-usdjpy")) $("set-ai-usdjpy").value = ai.usd_jpy_rate ?? 155;
     syncAiUiVisibility();
   }
@@ -2171,7 +2174,7 @@
       },
       ai_features: {
         enabled: $("set-ai-enabled") ? $("set-ai-enabled").checked : true,
-        model: $("set-ai-model") ? $("set-ai-model").value : "gemini-2.5-flash",
+        model: $("set-ai-model") ? $("set-ai-model").value : "gemini-3.5-flash-lite",
         enable_shikiho_comment: $("set-ai-f1") ? $("set-ai-f1").checked : true,
         enable_news_digest: $("set-ai-f2") ? $("set-ai-f2").checked : true,
         enable_portfolio_review: $("set-ai-f3") ? $("set-ai-f3").checked : true,
@@ -2202,7 +2205,7 @@
     const flags = state.settings?.data_source_status || {};
     return {
       enabled: ai.enabled !== false,
-      model: ai.model || "gemini-2.5-flash",
+      model: ai.model || "gemini-3.5-flash-lite",
       enable_shikiho_comment: ai.enable_shikiho_comment !== false,
       enable_news_digest: ai.enable_news_digest !== false,
       enable_portfolio_review: ai.enable_portfolio_review !== false,

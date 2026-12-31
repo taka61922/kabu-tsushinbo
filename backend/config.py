@@ -397,7 +397,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     },
     "ai_features": {
         "enabled": True,
-        "model": "gemini-2.5-flash",
+        "model": "gemini-3.5-flash-lite",
         "enable_shikiho_comment": True,
         "enable_news_digest": True,
         "enable_portfolio_review": True,

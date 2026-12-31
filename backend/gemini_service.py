@@ -16,10 +16,18 @@ AI_USAGE_PATH = DATA_DIR / "ai_usage.json"
 # Official Gemini API paid-tier pricing per 1,000,000 tokens (USD)
 # (Note: Google AI Studio Free Tier is $0 within free quota; we show paid-tier equivalent for cost visibility.)
 GEMINI_PRICING_USD_PER_1M: Dict[str, Tuple[float, float]] = {
-    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-3.5-flash-lite": (0.10, 0.40),
+    "gemini-3.5-flash": (0.30, 2.50),
+    "gemini-3.5-pro": (1.25, 10.00),
     "gemini-2.5-flash-lite": (0.10, 0.40),
+    "gemini-2.5-flash": (0.30, 2.50),
     "gemini-2.5-pro": (1.25, 10.00),
-    "gemini-2.0-flash": (0.10, 0.40),
+}
+
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+_DEPRECATED_MODEL_MAP: Dict[str, str] = {
+    "gemini-2.5-flash": "gemini-3.5-flash-lite",
+    "gemini-2.0-flash": "gemini-3.5-flash-lite",
 }
 
 FEATURE_LABELS: Dict[str, str] = {
@@ -31,7 +39,7 @@ FEATURE_LABELS: Dict[str, str] = {
 
 
 def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
-    in_rate, out_rate = GEMINI_PRICING_USD_PER_1M.get(model, (0.30, 2.50))
+    in_rate, out_rate = GEMINI_PRICING_USD_PER_1M.get(model, (0.10, 0.40))
     cost = (max(0, input_tokens) * in_rate + max(0, output_tokens) * out_rate) / 1_000_000.0
     return round(cost, 6)
 
@@ -124,6 +132,30 @@ def save_local_ai_usage(usage: Dict[str, Any]) -> Dict[str, Any]:
     return usage
 
 
+async def _discover_fallback_model(client: httpx.AsyncClient, api_key: str) -> Optional[str]:
+    """Query available models for this API key and pick the best Flash generateContent model."""
+    try:
+        r = await client.get("https://generativelanguage.googleapis.com/v1beta/models", params={"key": api_key})
+        if r.status_code != 200:
+            return None
+        models = r.json().get("models") or []
+        candidates: List[str] = []
+        for m in models:
+            methods = m.get("supportedGenerationMethods") or []
+            if "generateContent" not in methods:
+                continue
+            name = str(m.get("name") or "").replace("models/", "")
+            if name.startswith("gemini-") and "embedding" not in name and "tts" not in name and "image" not in name:
+                candidates.append(name)
+        for pref in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3-flash", "gemini-2.5-flash-lite"):
+            if pref in candidates:
+                return pref
+        flash_cands = [c for c in candidates if "flash" in c]
+        return flash_cands[-1] if flash_cands else (candidates[0] if candidates else None)
+    except Exception:
+        return None
+
+
 async def _call_gemini_json(
     api_key: str,
     model: str,
@@ -136,11 +168,9 @@ async def _call_gemini_json(
     if not key:
         raise ValueError("Gemini APIキーが未設定です。右上の「⚙ 詳細設定 → 外部API連携」から設定してください。")
 
-    model_name = (model or "gemini-2.5-flash").strip()
-    if model_name not in GEMINI_PRICING_USD_PER_1M:
-        model_name = "gemini-2.5-flash"
+    model_name = (model or DEFAULT_GEMINI_MODEL).strip()
+    model_name = _DEPRECATED_MODEL_MAP.get(model_name, model_name)
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
     payload = {
         "systemInstruction": {"parts": [{"text": system_instruction}]},
         "contents": [{"role": "user", "parts": parts}],
@@ -152,7 +182,22 @@ async def _call_gemini_json(
     }
 
     async with httpx.AsyncClient(timeout=45.0) as client:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
         resp = await client.post(url, params={"key": key}, json=payload)
+
+        # Automatic 404 fallback to latest available Flash model
+        if resp.status_code == 404:
+            fallback = DEFAULT_GEMINI_MODEL if model_name != DEFAULT_GEMINI_MODEL else await _discover_fallback_model(client, key)
+            if fallback and fallback != model_name:
+                model_name = fallback
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+                resp = await client.post(url, params={"key": key}, json=payload)
+            if resp.status_code == 404:
+                discovered = await _discover_fallback_model(client, key)
+                if discovered and discovered != model_name:
+                    model_name = discovered
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+                    resp = await client.post(url, params={"key": key}, json=payload)
 
     if resp.status_code != 200:
         detail = ""

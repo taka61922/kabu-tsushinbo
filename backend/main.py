@@ -565,7 +565,7 @@ def _resolve_ai_runtime(user: AuthUser, feature_flag: str) -> tuple[str, str, fl
     api_key = ((settings.get("data_sources") or {}).get("gemini_api_key") or "").strip()
     if not api_key:
         raise HTTPException(status_code=400, detail="Gemini APIキーが未設定です。「⚙ 詳細設定 → 外部API連携」で設定してください。")
-    model = str(ai_cfg.get("model") or "gemini-2.5-flash")
+    model = str(ai_cfg.get("model") or "gemini-3.5-flash-lite")
     usd_jpy = float(ai_cfg.get("usd_jpy_rate") or 155.0)
     return api_key, model, usd_jpy
 

@@ -38,6 +38,7 @@ from .gemini_service import (
     FEATURE_LABELS as AI_FEATURE_LABELS,
     GEMINI_PRICING_USD_PER_1M,
     generate_ai_chart_analysis,
+    generate_ai_holistic_reeval,
     generate_ai_macro_fundamental,
     generate_ai_topdown_analysis,
     generate_ir_summary,
@@ -839,6 +840,99 @@ async def api_ai_macro_fundamental(
     )
     call_usage["cost_jpy"] = round(call_usage["cost_usd"] * usd_jpy, 2)
     return {"ok": True, "result": result, "call_usage": call_usage, "total_usage": total_usage}
+
+
+class AiHolisticReevalRequest(BaseModel):
+    symbol: str
+    base_report: Dict[str, Any]
+    recent_news: List[Dict[str, Any]] = []
+    prior_ai_analyses: Dict[str, Any] = {}
+    model_override: Optional[str] = None
+
+
+@app.post("/api/ai/holistic-reeval")
+async def api_ai_holistic_reeval(
+    req: AiHolisticReevalRequest,
+    user: AuthUser = Depends(require_allowed_user),
+) -> Dict[str, Any]:
+    settings = load_user_settings(user)
+    ai_cfg = settings.get("ai_features") or {}
+    if not ai_cfg.get("enabled", True):
+        raise HTTPException(status_code=403, detail="AI機能が無効化されています。「⚙ 詳細設定 → ✨ AI設定・費用」で有効化してください。")
+    api_key = ((settings.get("data_sources") or {}).get("gemini_api_key") or "").strip()
+    if not api_key:
+        raise HTTPException(status_code=400, detail="Gemini APIキーが未設定です。「⚙ 詳細設定 → 外部API連携」で設定してください。")
+    eff_model = (req.model_override or "").strip() or str(ai_cfg.get("model") or "gemini-3.5-flash-lite")
+    usd_jpy = float(ai_cfg.get("usd_jpy_rate") or 155.0)
+
+    # Enrich automatically with cached current-affairs/policy feed + live technical snapshot
+    macro_events: List[Dict[str, Any]] = []
+    tech_snap: Dict[str, Any] = {}
+    try:
+        td_res, tech_res = await asyncio.gather(
+            get_topdown_policy_feed(),
+            get_technical_chart_data(req.symbol),
+            return_exceptions=True,
+        )
+        if isinstance(td_res, dict):
+            macro_events = [
+                {"title": e.get("title"), "theme": e.get("theme_name"), "published_at": e.get("published_at")}
+                for e in (td_res.get("events") or [])[:10]
+            ]
+        if isinstance(tech_res, dict):
+            tfs = tech_res.get("timeframes") or {}
+            for k in ("1m", "3m", "1y", "3y"):
+                v = tfs.get(k)
+                if not v:
+                    continue
+                sm = dict(v.get("summary") or {})
+                sm.pop("volume_profile", None)
+                tech_snap[k] = {
+                    "label": v.get("label"),
+                    "trend": sm.get("trend"),
+                    "return_pct": sm.get("period_return_pct"),
+                    "rsi14": sm.get("rsi14"),
+                    "adx14": sm.get("adx14"),
+                    "obv_trend": sm.get("obv_trend"),
+                    "poc_price": sm.get("poc_price"),
+                    "support": sm.get("support"),
+                    "resistance": sm.get("resistance"),
+                    "crosses": sm.get("crosses"),
+                }
+    except Exception:
+        pass
+
+    payload = {
+        "symbol": req.symbol.upper(),
+        "base_report": req.base_report,
+        "recent_stock_news": (req.recent_news or [])[:14],
+        "current_affairs_policy_news": macro_events,
+        "technical_snapshot": tech_snap,
+        "prior_ai_analyses": req.prior_ai_analyses or {},
+    }
+
+    try:
+        result, call_usage = await generate_ai_holistic_reeval(api_key, eff_model, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    total_usage = record_user_ai_usage(
+        user,
+        feature="holistic_reeval",
+        symbol=req.symbol.upper(),
+        model=call_usage["model"],
+        input_tokens=call_usage["input_tokens"],
+        output_tokens=call_usage["output_tokens"],
+        cost_usd=call_usage["cost_usd"],
+    )
+    call_usage["cost_jpy"] = round(call_usage["cost_usd"] * usd_jpy, 2)
+    return {
+        "ok": True,
+        "result": result,
+        "included_prior_keys": list((req.prior_ai_analyses or {}).keys()),
+        "call_usage": call_usage,
+        "total_usage": total_usage,
+    }
 
 
 # ---------------- Admin-Only Allowlist Management Endpoints ----------------

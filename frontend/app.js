@@ -26,6 +26,7 @@
       priceBand: "ALL",
       keyword: "",
     },
+    aiResults: {}, // per-symbol cache: { shikiho, news_digest, ir_summary, chart_analysis, macro_fundamental, holistic }
   };
 
   const $ = (id) => document.getElementById(id);
@@ -746,6 +747,7 @@
                   <span class="rating-5-badge">通信簿評定 ${r.overall_rating_5} / 5 (${starsHtml(r.overall_rating_5)})</span>
                 </div>
                 <div style="font-size:0.82rem;color:var(--ink-muted);">4軸加重評価（右の「詳細設定」から配点ウェイト調整可能）</div>
+                <div id="masthead-ai-reeval-badge" class="masthead-ai-badge hidden"></div>
               </div>
             </div>
 
@@ -947,6 +949,29 @@
             ` : ""}
 
             <div id="ai-report-result" class="ai-result-box hidden"></div>
+
+            <!-- Feature 7: Holistic AI Re-evaluation Bar (News + Current Affairs + Chart + All AI Analyses) -->
+            <div class="ai-reeval-bar">
+              <div class="ai-reeval-left">
+                <div style="font-size:0.82rem;font-weight:700;color:var(--ink);">⚡ ⑦ AI全分析統合・再評価（財務数値だけでは見えないニュース・時事・チャート込み予測）</div>
+                <div class="ai-reeval-pills" id="ai-reeval-status-pills">
+                  <span class="ai-done-pill" data-ai-pill="shikiho">①四季報</span>
+                  <span class="ai-done-pill" data-ai-pill="news_digest">②ニュース</span>
+                  <span class="ai-done-pill" data-ai-pill="ir_summary">④IR要約</span>
+                  <span class="ai-done-pill" data-ai-pill="chart_analysis">⑤チャート</span>
+                  <span class="ai-done-pill" data-ai-pill="macro_fundamental">⑥時事・マクロ</span>
+                </div>
+              </div>
+              <div class="ai-reeval-right">
+                <label class="ai-autorun-chk" title="チェックを入れると、未実行の②ニュース・⑤チャート・⑥時事を自動で順番に実行してから⑦総合再評価を行います">
+                  <input type="checkbox" id="chk-ai-autorun-all" />
+                  <span>未実行の②⑤⑥も自動実行して統合</span>
+                </label>
+                <button id="btn-ai-holistic-reeval" class="btn-primary" type="button">⚡ AI全分析で再評価する</button>
+              </div>
+            </div>
+
+            <div id="ai-holistic-result" class="ai-result-box hidden"></div>
           </section>
         `;
       })()}
@@ -1385,6 +1410,8 @@
     $("btn-ai-ir-run")?.addEventListener("click", () => runAiIrSummary(r));
     $("btn-ai-macro")?.addEventListener("click", () => runAiMacroFundamental(r));
     $("btn-ai-chart-analysis")?.addEventListener("click", () => runAiChartAnalysis(r));
+    $("btn-ai-holistic-reeval")?.addEventListener("click", () => runAiHolisticReeval(r));
+    refreshAiReevalStatus(r);
     document.querySelectorAll("[data-scroll-pillar]").forEach((el) => {
       el.addEventListener("click", () => {
         document.getElementById(`pillar-${el.dataset.scrollPillar}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -2697,6 +2724,7 @@
         ${d.watch_trigger ? `<div class="ai-trigger-line">🎯 <strong>次回決算の最重要KPI:</strong> ${escHtml(d.watch_trigger)}</div>` : ""}
         ${renderAiCostFoot(res.call_usage)}
       `;
+      saveSymAiResult(r, "shikiho", d);
       loadAiUsage();
     } catch (err) {
       out.innerHTML = `<div class="api-test-msg err">${escHtml(err.message)}</div>`;
@@ -2735,6 +2763,7 @@
         </div>
         ${renderAiCostFoot(res.call_usage)}
       `;
+      saveSymAiResult(r, "news_digest", d);
       loadAiUsage();
     } catch (err) {
       out.innerHTML = `<div class="api-test-msg err">${escHtml(err.message)}</div>`;
@@ -2846,6 +2875,7 @@
         if ($("report-tags-input") && sugTags.length) $("report-tags-input").value = sugTags.join(", ");
         saveReportMemoAndSnapshot(r);
       });
+      saveSymAiResult(r, "ir_summary", d);
       loadAiUsage();
     } catch (err) {
       out.innerHTML = `<div class="api-test-msg err">${escHtml(err.message)}</div>`;
@@ -3000,6 +3030,7 @@
         </div>
         ${renderAiCostFoot(res.call_usage)}
       `;
+      saveSymAiResult(r, "chart_analysis", d);
       loadAiUsage();
     } catch (err) {
       out.innerHTML = `<div class="api-test-msg err">${escHtml(err.message)}</div>`;
@@ -3063,6 +3094,218 @@
         ${events.length ? `<div class="ai-trigger-line">🗓 <strong>今後3〜6か月の重要監視イベント:</strong> ${events.map((e) => `<span class="fav-tag-pill">${escHtml(e)}</span>`).join(" ")}</div>` : ""}
         ${renderAiCostFoot(res.call_usage)}
       `;
+      saveSymAiResult(r, "macro_fundamental", d);
+      loadAiUsage();
+    } catch (err) {
+      out.innerHTML = `<div class="api-test-msg err">${escHtml(err.message)}</div>`;
+    }
+  }
+
+  /* ---------------- Feature 7: Holistic AI Re-Evaluation ---------------- */
+
+  function saveSymAiResult(r, key, data) {
+    if (!r || !r.symbol) return;
+    if (!state.aiResults[r.symbol]) state.aiResults[r.symbol] = {};
+    state.aiResults[r.symbol][key] = data;
+    refreshAiReevalStatus(r);
+  }
+
+  function refreshAiReevalStatus(r) {
+    if (!r || !r.symbol) return;
+    const bag = state.aiResults[r.symbol] || {};
+    document.querySelectorAll("#ai-reeval-status-pills [data-ai-pill]").forEach((el) => {
+      const k = el.dataset.aiPill;
+      const done = Boolean(bag[k]);
+      el.classList.toggle("done", done);
+      const base = el.textContent.replace(" ✓", "");
+      el.textContent = done ? `${base} ✓` : base;
+    });
+    if (bag.holistic) {
+      renderHolisticReevalResult(r, bag.holistic, bag.holistic_usage || null);
+    }
+  }
+
+  function renderHolisticReevalResult(r, d, callUsage) {
+    const out = $("ai-holistic-result");
+    if (!out || !d) return;
+    out.classList.remove("hidden");
+
+    const qScore = Number(r.overall_score || 0);
+    const aiScore = Number(d.ai_score != null ? d.ai_score : qScore);
+    const delta = d.score_delta != null ? Number(d.score_delta) : aiScore - qScore;
+    const deltaStr = `${delta >= 0 ? "+" : ""}${delta.toFixed(1)}点`;
+    const deltaCls = delta > 0.5 ? "pos" : delta < -0.5 ? "neg" : "flat";
+    const aiGrade = d.ai_grade || r.overall_grade || "B";
+    const biasCls = d.reeval_bias === "bullish" ? "bullish" : d.reeval_bias === "bearish" ? "bearish" : "neutral";
+
+    // Also update Masthead live AI badge at the top of the report card!
+    const mastBadge = $("masthead-ai-reeval-badge");
+    if (mastBadge) {
+      mastBadge.classList.remove("hidden");
+      mastBadge.innerHTML = `
+        <span>⚡ AI時事・チャート統合再評価:</span>
+        <span class="grade-text-${escHtml(aiGrade)}" style="font-size:1rem;">${escHtml(aiGrade)}ランク (${aiScore.toFixed(1)}点)</span>
+        <span class="holistic-delta-pill ${deltaCls}">定量比 ${deltaStr}</span>
+        <span style="color:var(--ink-secondary);font-weight:600;">${escHtml(d.reeval_verdict_label || "")}</span>
+      `;
+    }
+
+    const fi = d.factor_impacts || {};
+    const sc = d.scenarios || {};
+    const beyond = Array.isArray(d.beyond_numbers) ? d.beyond_numbers : [];
+    const fCard = (icon, title, obj) => {
+      if (!obj) return "";
+      return `
+        <div class="macro-card">
+          <div class="macro-card-head">
+            <strong>${icon} ${title}</strong>
+            <span class="cat-pill">${escHtml(obj.impact || "中立")}${obj.delta_hint ? ` (${escHtml(obj.delta_hint)})` : ""}</span>
+          </div>
+          <p class="macro-card-sum">${escHtml(obj.note || "")}</p>
+        </div>
+      `;
+    };
+
+    out.innerHTML = `
+      <div class="ai-res-head">
+        <strong>⚡ ⑦ AI全分析統合・再評価レポート（ニュース・時事・チャート込み）</strong>
+        <span class="tc-pat-badge bias-${biasCls}">${escHtml(d.reeval_verdict_label || "再評価完了")}</span>
+      </div>
+
+      <div class="holistic-hero-row">
+        <div class="holistic-score-compare">
+          <div class="holistic-score-box">
+            <span class="holistic-score-lbl">従来の定量評価（業績・財務・PER等）</span>
+            <span class="holistic-score-val grade-text-${escHtml(r.overall_grade)}">${escHtml(r.overall_grade)} · ${qScore.toFixed(1)}点</span>
+          </div>
+          <span style="font-size:1.2rem;font-weight:800;color:var(--ink-muted);">➔</span>
+          <div class="holistic-score-box after">
+            <span class="holistic-score-lbl">✨ AI統合再評価（ニュース・時事・チャート込）</span>
+            <span class="holistic-score-val grade-text-${escHtml(aiGrade)}">${escHtml(aiGrade)} · ${aiScore.toFixed(1)}点</span>
+          </div>
+          <span class="holistic-delta-pill ${deltaCls}">定量比 ${deltaStr}</span>
+        </div>
+      </div>
+
+      <p class="ai-main-text"><strong>${escHtml(d.headline || d.raw_text || "")}</strong></p>
+
+      ${
+        beyond.length
+          ? `<div class="ai-sub-box good" style="margin-bottom:10px;">
+              <strong>🔎 財務数値（自己資本・ROE・PER・業績）だけでは見えない現在地・変化</strong>
+              <ul style="margin:6px 0 0 18px;font-size:0.82rem;line-height:1.55;">
+                ${beyond.map((b) => `<li>${escHtml(b)}</li>`).join("")}
+              </ul>
+            </div>`
+          : ""
+      }
+
+      <div class="macro-4-grid">
+        ${fCard("📰", "個別ニュース・材料", fi.news)}
+        ${fCard("🌍", "時事・政治・金融政策", fi.current_affairs)}
+        ${fCard("📈", "チャート・出来高/POC", fi.chart_supply)}
+        ${fCard("⚖️", "定量評価とのギャップ", fi.quant_gap)}
+      </div>
+
+      <div class="holistic-scenarios-grid">
+        <div class="holistic-sc-card bull">
+          <strong style="color:var(--accent-jade);">▲ 強気シナリオ（上振れ）</strong>
+          <div style="font-weight:700;margin:4px 0;">${escHtml(sc.bull?.target_hint || "—")}</div>
+          <div style="color:var(--ink-secondary);">${escHtml(sc.bull?.trigger || "")}</div>
+        </div>
+        <div class="holistic-sc-card base">
+          <strong style="color:var(--accent-indigo);">▶ ベースシナリオ（標準）</strong>
+          <div style="font-weight:700;margin:4px 0;">${escHtml(sc.base?.target_hint || "—")}</div>
+          <div style="color:var(--ink-secondary);">${escHtml(sc.base?.trigger || "")}</div>
+        </div>
+        <div class="holistic-sc-card bear">
+          <strong style="color:var(--accent-vermilion);">▼ 警戒シナリオ（下振れ）</strong>
+          <div style="font-weight:700;margin:4px 0;">${escHtml(sc.bear?.target_hint || "—")}</div>
+          <div style="color:var(--ink-secondary);">${escHtml(sc.bear?.trigger || "")}</div>
+        </div>
+      </div>
+
+      ${d.next_action_note ? `<div class="ai-trigger-line" style="margin-top:10px;">🎯 <strong>今後の最優先チェックポイント:</strong> ${escHtml(d.next_action_note)}</div>` : ""}
+      ${callUsage ? renderAiCostFoot(callUsage) : ""}
+    `;
+  }
+
+  async function runAiHolisticReeval(r) {
+    const out = $("ai-holistic-result");
+    if (!out) return;
+    out.classList.remove("hidden");
+
+    const autoRunMissing = Boolean($("chk-ai-autorun-all")?.checked);
+    const bag = state.aiResults[r.symbol] || {};
+
+    try {
+      // Optional 1-click auto-run of missing ② news, ⑥ macro/current affairs, ⑤ chart analysis
+      if (autoRunMissing) {
+        const ai = getAiConfig();
+        if (!bag.news_digest && ai.enable_news_digest) {
+          out.innerHTML = `<div class="ai-loading">⚡ ステップ 1/4: ② AIニュース深掘りを実行中...</div>`;
+          await runAiNewsDigest(r);
+        }
+        if (!bag.macro_fundamental && ai.enable_macro_fundamental) {
+          out.innerHTML = `<div class="ai-loading">⚡ ステップ 2/4: ⑥ ファンダ・業界・経済・政治社会を実行中...</div>`;
+          await runAiMacroFundamental(r);
+        }
+        if (!bag.chart_analysis && ai.enable_chart_analysis) {
+          out.innerHTML = `<div class="ai-loading">⚡ ステップ 3/4: ⑤ AIチャート分析（多時間軸＋未来6期間予想）を実行中...</div>`;
+          await runAiChartAnalysis(r);
+        }
+      }
+
+      const latestBag = state.aiResults[r.symbol] || {};
+      const priorAnalyses = {};
+      for (const k of ["shikiho", "news_digest", "ir_summary", "chart_analysis", "macro_fundamental"]) {
+        if (latestBag[k]) priorAnalyses[k] = latestBag[k];
+      }
+      const doneCount = Object.keys(priorAnalyses).length;
+      out.innerHTML = `<div class="ai-loading">⚡ Gemini AI が定量通信簿・最新ニュース・現在の時事/政策・テクニカル${doneCount > 0 ? `＋実行済AI分析(${doneCount}種)` : ""}をすべて統合して再評価中...</div>`;
+
+      const baseReport = {
+        symbol: r.symbol,
+        name: r.name,
+        market: r.market,
+        stock_type: r.stock_type,
+        sector: r.sector,
+        industry: r.industry,
+        currency: r.currency,
+        current_price: r.current_price,
+        market_cap: r.market_cap_formatted,
+        quant_overall_grade: r.overall_grade,
+        quant_overall_score: r.overall_score,
+        pillars: (r.pillars || []).map((p) => ({ title: p.title, grade: p.grade, score: p.score, summary: p.summary })),
+        valuation: {
+          verdict_label: r.valuation?.verdict_label,
+          fair_value: r.valuation?.fair_value,
+          target_buy_price: r.valuation?.target_buy_price,
+          strong_buy_price: r.valuation?.strong_buy_price,
+        },
+        turnaround: r.turnaround_analysis ? { label: r.turnaround_analysis.label, score: r.turnaround_analysis.score, headline: r.turnaround_analysis.headline } : null,
+      };
+
+      const res = await apiJson("/api/ai/holistic-reeval", {
+        method: "POST",
+        body: JSON.stringify({
+          symbol: r.symbol,
+          base_report: baseReport,
+          recent_news: (r.news_disclosures || []).slice(0, 14).map((n) => ({
+            title: n.title,
+            category: n.category_label || n.category,
+            sentiment: n.sentiment,
+            published_at: n.published_at,
+          })),
+          prior_ai_analyses: priorAnalyses,
+        }),
+      });
+
+      const d = res.result || {};
+      if (!state.aiResults[r.symbol]) state.aiResults[r.symbol] = {};
+      state.aiResults[r.symbol].holistic = d;
+      state.aiResults[r.symbol].holistic_usage = res.call_usage;
+      renderHolisticReevalResult(r, d, res.call_usage);
       loadAiUsage();
     } catch (err) {
       out.innerHTML = `<div class="api-test-msg err">${escHtml(err.message)}</div>`;

@@ -35,8 +35,9 @@ FEATURE_LABELS: Dict[str, str] = {
     "news_digest": "② AIニュース深掘り",
     "portfolio_review": "③ AIポートフォリオ総評",
     "ir_summary": "④ AI決算短信・IR要約",
-    "chart_analysis": "⑤ AIチャート分析（全6時間軸）",
+    "chart_analysis": "⑤ AIチャート分析（多時間軸＋未来6期間予想）",
     "macro_fundamental": "⑥ AIファンダメンタル・業界・経済・政治社会分析",
+    "holistic_reeval": "⑦ AI総合再評価（ニュース・時事・チャート統合）",
 }
 
 
@@ -444,3 +445,46 @@ async def generate_ai_macro_fundamental(
     )
     user_text = f"以下の企業・財務・市場情報から4つの切り口で分析してください:\n{json.dumps(context, ensure_ascii=False)}"
     return await _call_gemini_json(api_key, model, sys_prompt, [{"text": user_text}])
+
+
+async def generate_ai_holistic_reeval(
+    api_key: str,
+    model: str,
+    payload: Dict[str, Any],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Feature 7: Holistic AI Re-evaluation combining quantitative report card + news + current affairs/policy + technicals + all prior AI analyses."""
+    sys_prompt = (
+        "あなたはトップレベルの運用責任者（CIO）兼ストラテジストです。"
+        "対象銘柄について、従来の定量評価（自己資本比率・ROE・PER・業績推移・理論株価）だけでは見えない"
+        "『最新の個別ニュース・材料』『現在の時事・政治・中央銀行・地政学・業界動向』『多時間軸テクニカル・出来高・POC・未来チャート分析』、"
+        "そして『これまでに実行された個別AI分析（四季報風・ニュース深掘り・IR要約・チャート分析・ファンダ/業界/経済/政治社会分析）』のすべてを統合し、"
+        "【定量評価を踏まえた上での総合再評価（0〜100点・S/A/B/C/Dランク・定量比の加点/減点幅・シナリオ予測）】を日本語JSONで出力してください。"
+        "売買の断定や投資助言の違法表現は避け、定量と定性・時事のギャップおよびシナリオ目安として客観的に記述してください。\n"
+        '出力JSONスキーマ: {'
+        '"ai_score": 0から100の数値(小数1桁まで), '
+        '"ai_grade": "S|A|B|C|D", '
+        '"score_delta": 定量スコアからの増減数値(例: +7.5 または -5.0), '
+        '"reeval_verdict_label": "短い再評価スタンス(例: AI再評価: 追い風強く押し目買い優位 / 材料出尽くし警戒・様子見)", '
+        '"reeval_bias": "bullish|bearish|neutral", '
+        '"headline": "定量評価から何がどう変わったかを端的に示す結論（2文）", '
+        '"beyond_numbers": ["財務数値（ROE/PER/業績）だけでは見えない現在地・変化点1", "変化点2", "変化点3"], '
+        '"factor_impacts": {'
+        '  "news": {"impact": "追い風|中立|逆風", "delta_hint": "+3点 等", "note": "最新ニュース・開示材料の影響(1〜2文)"}, '
+        '  "current_affairs": {"impact": "追い風|中立|逆風", "delta_hint": "+2点 等", "note": "現在の時事・政治・金融政策・地政学の影響(1〜2文)"}, '
+        '  "chart_supply": {"impact": "追い風|中立|逆風", "delta_hint": "+2点 等", "note": "チャートトレンド・出来高/POC・需給の影響(1〜2文)"}, '
+        '  "quant_gap": {"impact": "割安放置|適正評価|期待先行", "delta_hint": "ギャップ評価", "note": "定量スコア/理論株価と市場織り込み度のズレ(1〜2文)"}'
+        '}, '
+        '"scenarios": {'
+        '  "bull": {"target_hint": "上振れ目安(価格帯や展開)", "trigger": "実現する条件・ニュース/決算トリガー"}, '
+        '  "base": {"target_hint": "メイン想定レンジ・展開", "trigger": "前提となる環境"}, '
+        '  "bear": {"target_hint": "下振れ警戒目安", "trigger": "崩れる条件・リスク要因"}'
+        '}, '
+        '"next_action_note": "今後1〜3か月で最優先で監視すべきニュース・決算・価格ライン（1〜2文）"'
+        '}'
+    )
+    user_text = (
+        "以下の定量通信簿・最新ニュース・現在の時事/政策ニュース・テクニカル指標・実行済みAI分析結果をすべて統合して再評価してください:\n"
+        f"{json.dumps(payload, ensure_ascii=False)}"
+    )
+    return await _call_gemini_json(api_key, model, sys_prompt, [{"text": user_text}])
+
